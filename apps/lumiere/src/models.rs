@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, Context, TextureHandle, TextureOptions, Ui, Vec2};
 use glam::Vec3;
@@ -40,12 +40,45 @@ const KEY_ORBIT_SPEED: f32 = 1.2;
 const FIT_MARGIN: f32 = 1.1;
 
 /// 相機軌道參數（球座標，围绕模型中心）。
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Camera {
     yaw: f32,
     pitch: f32,
     /// 距離 = fit_dist * zoom；zoom 1.0 = 剛好框住模型。
     zoom: f32,
+}
+
+/// 視角切換（gizmo 點軸 / 雙擊 reset）的補間動畫；easeInOutCubic。
+const ANIM_SECS: f32 = 0.55;
+
+#[derive(Clone, Copy)]
+struct CameraAnim {
+    from: Camera,
+    to: Camera,
+    start: Instant,
+}
+
+impl CameraAnim {
+    /// 目前應顯示的 camera；`== to` 時動畫結束。
+    fn advance(&self, now: Instant) -> Camera {
+        let t = (now.duration_since(self.start).as_secs_f32() / ANIM_SECS).min(1.0);
+        let e = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powf(3.0) / 2.0
+        };
+        Camera {
+            yaw: self.from.yaw + (self.to.yaw - self.from.yaw) * e,
+            pitch: self.from.pitch + (self.to.pitch - self.from.pitch) * e,
+            zoom: self.from.zoom + (self.to.zoom - self.from.zoom) * e,
+        }
+    }
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Camera {
@@ -60,7 +93,6 @@ impl Camera {
     }
 
     /// 球座標 → 由中心指向相機的單位方向。
-    #[allow(dead_code)]
     fn direction(&self) -> Vec3 {
         Vec3::new(
             self.pitch.cos() * self.yaw.sin(),
@@ -99,6 +131,8 @@ pub struct ModelPlayer {
     error: Option<String>,
     meta: Option<(usize, usize)>,
     camera: Camera,
+    /// 視角切換補間動畫（gizmo / 雙擊）；None = 無動畫。
+    anim: Option<CameraAnim>,
     /// wireframe 顯示開關（UI 端狀態，隨 render 指令送 background thread）。
     wireframe: bool,
     /// 自動旋轉（連續 orbit）開關。
@@ -156,6 +190,33 @@ impl ModelPlayer {
             .ok();
         // 首幀由 UI 端送；thread 完成場景建立前指令會在 channel 緩衝。
         self.request_render(self.camera);
+    }
+
+    /// 視角切到 (yaw, pitch)（zoom 回到 fit）：起補間動畫、yaw 走最短路徑。
+    /// 每幀由 UI 端 [`ModelPlayer` 呼叫方] 推進 `anim`。
+    pub fn animate_to(&mut self, yaw: f32, pitch: f32) {
+        let from = self.camera;
+        let mut dyaw = (yaw - from.yaw) % std::f32::consts::TAU;
+        if dyaw > std::f32::consts::PI {
+            dyaw -= std::f32::consts::TAU;
+        }
+        if dyaw < -std::f32::consts::PI {
+            dyaw += std::f32::consts::TAU;
+        }
+        self.anim = Some(CameraAnim {
+            from,
+            to: Camera {
+                yaw: from.yaw + dyaw,
+                pitch,
+                zoom: 1.0,
+            },
+            start: Instant::now(),
+        });
+    }
+
+    /// 取消進行中的視角動畫（滑鼠/鍵盤手動操作時）。
+    pub fn stop_anim(&mut self) {
+        self.anim = None;
     }
 
     /// 收 background thread 的事件，更新 texture。
@@ -1132,7 +1193,19 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
 
     // ---- 互動：orbit（拖曳）+ zoom（滾輪）---------------------------------
     let mut dirty = false;
+    // 視角 snap 動畫（gizmo / 雙擊）：每幀推進直到完成，連續重繪與 auto-rotate
+    // 同一機制。手動操作（drag/scroll/WASD）會取消動畫。
+    if let Some(anim) = app.model_player.anim {
+        let cam = anim.advance(Instant::now());
+        app.model_player.request_render(cam);
+        if cam == anim.to {
+            app.model_player.anim = None;
+        }
+        ui.ctx().request_repaint();
+        dirty = true;
+    }
     if response.dragged() {
+        app.model_player.stop_anim();
         let delta = response.drag_delta();
         let cam = app.model_player.camera;
         let mut next = cam;
@@ -1144,6 +1217,7 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
     }
     let scroll = ui.input(|i| i.raw_scroll_delta);
     if scroll.y != 0.0 {
+        app.model_player.stop_anim();
         let cam = app.model_player.camera;
         let mut next = cam;
         next.zoom *= 1.0 - scroll.y * 0.01;
@@ -1163,6 +1237,7 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
             )
         });
         if kw || ka || ks || kd {
+            app.model_player.stop_anim();
             let dt = ui.ctx().input(|i| i.stable_dt);
             let cam = app.model_player.camera;
             let mut next = cam;
@@ -1174,14 +1249,18 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
             dirty = true;
         }
     }
-    // 雙擊 = 重設視角。
+    // 雙擊 = 重設視角（3/4 home 視，帶補間動畫）。
     if response.double_clicked() {
-        let fresh = Camera::new();
-        app.model_player.request_render(fresh);
+        let home = Camera::new();
+        app.model_player.animate_to(home.yaw, home.pitch);
         dirty = true;
     }
-    // 自動旋轉：啟用時連續 orbit（每幀推進 yaw 並重繪），形成動畫迴圈。
-    if app.model_player.auto_rotate && app.model_player.is_ready() {
+    // 自動旋轉：啟用時連續 orbit（每幀推進 yaw 並重繪），形成動畫迴圈；
+    // 視角 snap 動畫進行中不搶方向。
+    if app.model_player.auto_rotate
+        && app.model_player.is_ready()
+        && app.model_player.anim.is_none()
+    {
         let cam = app.model_player.camera;
         let mut next = cam;
         let dt = ui.ctx().input(|i| i.stable_dt);
@@ -1227,7 +1306,8 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
         }
     }
 
-    // HUD：orbit 提示 + 元資訊。
+    // HUD：orbit 提示 + 元資訊 + XYZ 視角 gizmo（右上角）。
+    gizmo(ui, app, canvas);
     let hint = "Drag or WASD to orbit · Scroll to zoom · Double-click to reset";
     let label = if let Some((prims, verts)) = app.model_player.meta() {
         format!("{file_name}   {prims} primitive(s), {verts} vertices   ·   {hint}")
@@ -1258,6 +1338,85 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
     // 不跑 60fps 迴圈。首幀前需要定期檢查 background thread 的 frame。
     if !app.model_player.is_ready() {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
+    }
+}
+
+/// 俯視（Y 軸）視角的 pitch；接近 ±π/2 但不觸及 look_at 的 up 向量奇異點。
+const TOP_PITCH: f32 = 1.45;
+
+/// 畫右上角的 XYZ 視角 gizmo（純 egui，不走 GPU）：三根軸線 + 端點圓 + 字標，
+/// 點哪根軸就 snap 到該軸視圖（帶補間動畫，行為對齊參考檢視器的 triad）。
+fn gizmo(ui: &mut Ui, app: &mut App, canvas: egui::Rect) {
+    if !app.model_player.is_ready() {
+        return;
+    }
+    let cam = app.model_player.camera;
+    // 視基：dir = 中心→相機；f = 視線；right = f × Y；up = right × f。
+    // |pitch| ≤ 1.5 < π/2 時 f × Y 不為零（clamp 保證）。
+    let d = cam.direction();
+    let f = -d;
+    let right = f.cross(Vec3::Y).normalize();
+    let up = right.cross(f).normalize();
+    let center = egui::pos2(canvas.right() - 44.0, canvas.top() + 46.0);
+    let radius = 24.0;
+    let text_color = if app.canvas_dark {
+        egui::Color32::from_gray(190)
+    } else {
+        egui::Color32::from_gray(80)
+    };
+    let painter = ui.painter();
+    // (世界軸, 顏色, 字標, snap 目標 yaw/pitch)。
+    let axes: [(Vec3, egui::Color32, &str, (f32, f32)); 3] = [
+        (
+            Vec3::X,
+            egui::Color32::from_rgb(235, 92, 80),
+            "X",
+            (std::f32::consts::FRAC_PI_2, 0.0),
+        ),
+        (
+            Vec3::Y,
+            egui::Color32::from_rgb(98, 200, 106),
+            "Y",
+            (0.0, TOP_PITCH),
+        ),
+        (
+            Vec3::Z,
+            egui::Color32::from_rgb(94, 134, 245),
+            "Z",
+            (0.0, 0.0),
+        ),
+    ];
+    for (axis, color, label, snap) in axes {
+        // 軸在螢幕上的方向（egui y 向下），拉到全長。
+        let mut s = Vec2::new(axis.dot(right), -axis.dot(up));
+        if s.length() < 0.05 {
+            s = Vec2::new(0.0, 1.0); // 軸直指鏡頭：隨便畫個方向，端點在中心附近
+        } else {
+            s = s / s.length();
+        }
+        let end = center + s * radius;
+        let hit = ui.interact(
+            egui::Rect::from_center_size(end, egui::vec2(18.0, 18.0)),
+            ui.id().with(format!("gizmo-{label}")),
+            egui::Sense::click(),
+        );
+        if hit.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        painter.line(vec![center, end], egui::Stroke::new(1.5, color));
+        painter.circle_filled(end, 5.5, color);
+        painter.circle_stroke(end, 5.5, egui::Stroke::new(1.0, text_color));
+        painter.text(
+            end + s * 10.0,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::monospace(11.0),
+            text_color,
+        );
+        if hit.clicked() {
+            app.model_player.animate_to(snap.0, snap.1);
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -1322,6 +1481,48 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 視角 snap 動畫：起點 = from、超過時限 = to（easeInOutCubic 端點）。
+    #[test]
+    fn camera_anim_eases_from_to_target() {
+        let from = Camera {
+            yaw: 0.0,
+            pitch: 0.0,
+            zoom: 0.2,
+        };
+        let to = Camera {
+            yaw: std::f32::consts::FRAC_PI_4,
+            pitch: 0.4,
+            zoom: 1.0,
+        };
+        let anim = CameraAnim {
+            from,
+            to,
+            start: Instant::now(),
+        };
+        assert_eq!(anim.advance(anim.start), from, "t=0 must be the start");
+        assert_eq!(
+            anim.advance(anim.start + Duration::from_secs(1)),
+            to,
+            "past the deadline must land exactly on the target"
+        );
+    }
+
+    // animate_to 走最短路徑：yaw 差超過 π 時反方向補間。
+    #[test]
+    fn animate_to_takes_shortest_yaw_path() {
+        let mut player = ModelPlayer::default();
+        player.camera = Camera {
+            yaw: 0.0,
+            pitch: 0.0,
+            zoom: 1.0,
+        };
+        player.animate_to(std::f32::consts::TAU - 0.1, 0.0);
+        let anim = player.anim.expect("animate_to must start an animation");
+        // 目標 2π-0.1 ≡ -0.1；最短路徑是 yaw: 0 → -0.1（而非轉一整圈）。
+        assert!((anim.to.yaw + 0.1).abs() < 1e-6, "to.yaw: {}", anim.to.yaw);
+        assert!(anim.to.yaw > -1.0 && anim.to.yaw < 0.0);
+    }
 
     // 兩個三角形（不同顏色 primitive）的最小 GLB fixture。
     static FIXTURE: &[u8] = include_bytes!("../fixtures/model-test.glb");
