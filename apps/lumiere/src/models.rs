@@ -217,8 +217,14 @@ struct Scene {
     wire_pipeline: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
     primitives: Vec<Primitive>,
-    target: wgpu::Texture,
-    target_view: wgpu::TextureView,
+    /// MSAA 4x 離屏 target（render 後 resolve 到 `resolve_target`）。
+    /// 保留 Texture 使 msaa_view 有效；讀取走 resolve 結果。
+    #[allow(dead_code)]
+    msaa_target: wgpu::Texture,
+    msaa_view: wgpu::TextureView,
+    /// 非 MSAA 的 resolve 結果；readback 複製來源（邊長是 64 的倍數）。
+    resolve_target: wgpu::Texture,
+    resolve_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     staging: wgpu::Buffer,
     /// 離屏 target 的邊長（方型 size x size）。
@@ -565,6 +571,12 @@ fn create_pipeline(
             polygon_mode: polygon,
             ..Default::default()
         },
+        // 離屏 target 是 MSAA 4x；管線的 sample_count 必須與 render pass 一致
+        // （wgpu 驗證）。
+        multisample: wgpu::MultisampleState {
+            count: 4,
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: true,
@@ -572,7 +584,6 @@ fn create_pipeline(
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
         multiview: None,
         cache: None,
     })
@@ -764,9 +775,27 @@ impl Scene {
             });
         }
 
-        // ---- offscreen target / depth / staging ---------------------------
-        let target = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("offscreen"),
+        // ---- offscreen target (MSAA 4x) / resolve / depth / staging --------
+        // MSAA 在離屏 target 做抗鋸齒（4x），render pass resolve 到單採樣
+        // `resolve_target`，readback 複製 resolve 結果（MSAA texture 不能
+        // 直接 copy_texture_to_buffer）。
+        let msaa_target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-msaa"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let msaa_view = msaa_target.create_view(&wgpu::TextureViewDescriptor::default());
+        let resolve_target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-resolve"),
             size: wgpu::Extent3d {
                 width: size,
                 height: size,
@@ -779,7 +808,7 @@ impl Scene {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let resolve_view = resolve_target.create_view(&wgpu::TextureViewDescriptor::default());
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("depth"),
             size: wgpu::Extent3d {
@@ -788,7 +817,7 @@ impl Scene {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
+            sample_count: 4,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -810,8 +839,10 @@ impl Scene {
             wire_pipeline,
             uniform_buf,
             primitives,
-            target,
-            target_view,
+            msaa_target,
+            msaa_view,
+            resolve_target,
+            resolve_view,
             depth_view,
             staging,
             size,
@@ -863,8 +894,8 @@ impl Scene {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.target_view,
-                    resolve_target: None,
+                    view: &self.msaa_view,
+                    resolve_target: Some(&self.resolve_view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
                             r: BG[0] as f64,
@@ -901,7 +932,7 @@ impl Scene {
         }
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.target,
+                texture: &self.resolve_target,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
