@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/fetag/lumiere"
 
 [features]
+default = ["models"]
 video = ["dep:mpv-engine", "dep:url", "lumiere-desktop/video"]
 models = [
     "dep:gltf",

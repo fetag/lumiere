@@ -54,7 +54,7 @@ Animated SVGs show only the first frame. Animated GIFs can be played and paused 
 
 MP4 and AVI playback is experimental. Videos currently show a placeholder in the thumbnail and preview areas. Release downloads include video playback support; if building from source, enable the `video` feature and provide libmpv and its runtime dependencies.
 
-GLB 3D model viewing is experimental. A `.glb` file can be opened in the viewer and supports orbiting with the mouse or the WASD keys, zooming with the scroll wheel, and resetting the view with a double-click, with wireframe and auto-rotate toggles. Model thumbnails are rendered on the GPU. Release downloads include model viewing support; if building from source, enable the `models` feature.
+GLB 3D model viewing is experimental. A `.glb` file can be opened in the viewer and supports orbiting with the mouse or the WASD keys, zooming with the scroll wheel, and resetting the view with a double-click, with wireframe and auto-rotate toggles. Model thumbnails are rendered on the GPU. It is on by default; disable the `models` feature to exclude it.
 
 *If you don't need MP4 or AVI playback, you can remove the mpv library to save disk space.*
 
