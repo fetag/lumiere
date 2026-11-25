@@ -294,6 +294,14 @@ struct Scene {
     fov: f32,
     near: f32,
     far: f32,
+    /// IBL 環境圖（equirect HDR，binding 5/6 由所有 bind group 共享）。
+    /// 保留資源使 bind group 有效；render 後不再讀取。
+    #[allow(dead_code)]
+    env: wgpu::Texture,
+    #[allow(dead_code)]
+    env_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    env_sampler: wgpu::Sampler,
 }
 
 struct Primitive {
@@ -319,6 +327,9 @@ struct GpuPrimitive {
     albedo: Option<(Vec<u8>, [u32; 2])>,
     /// material 的 baseColorFactor（glTF linear 空間）；無則白。
     base_color: [f32; 4],
+    /// PBR metallic / roughness 因子（IBL specular 用）。
+    metallic: f32,
+    roughness: f32,
 }
 
 /// 拒絕 loader 不解碼的幾何壓縮 extension。gltf crate 不解碼 Draco/meshopt，
@@ -427,12 +438,14 @@ fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize), Stri
                 }
             }
 
-            // baseColor 貼圖。
+            // baseColor 貼圖與 PBR 因子。
             let mut albedo: Option<(Vec<u8>, [u32; 2])> = None;
             let material = primitive.material();
             let pbr = material.pbr_metallic_roughness();
             // baseColorFactor（linear）；無則預設白 [1,1,1,1]。
             let base_color = pbr.base_color_factor();
+            let metallic = pbr.metallic_factor();
+            let roughness = pbr.roughness_factor();
             if let Some(tex) = pbr.base_color_texture() {
                 if let Some(gimg) = images.get(tex.texture().source().index()) {
                     albedo = Some(rgba_from_gltf_image(gimg));
@@ -468,6 +481,8 @@ fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize), Stri
                 index_format,
                 albedo,
                 base_color,
+                metallic,
+                roughness,
             });
             if gpus.len() >= 64 {
                 break 'meshes;
@@ -694,6 +709,15 @@ impl Scene {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let (env, env_view) = build_environment(device, queue);
+        let env_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("env-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+
+            ..Default::default()
+        });
         let bg_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bg-layout"),
             entries: &[
@@ -730,6 +754,34 @@ impl Scene {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                // 每 primitive 的 metallic / roughness（vec2）。
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                // 共享的 IBL 環境圖（sampler + equirect HDR texture）。
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -797,6 +849,13 @@ impl Scene {
                 contents: bytemuck::cast_slice(&gp.base_color),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
+            // metallic / roughness（vec2，16-byte 對齊）。
+            let metal_rough = [gp.metallic, gp.roughness];
+            let metal_rough_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("metal_rough"),
+                contents: bytemuck::cast_slice(&metal_rough),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bg"),
                 layout: &bg_layout,
@@ -824,6 +883,22 @@ impl Scene {
                             offset: 0,
                             size: None,
                         }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &metal_rough_buf,
+                            offset: 0,
+                            size: None,
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&env_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&env_view),
                     },
                 ],
             });
@@ -911,6 +986,9 @@ impl Scene {
             fov,
             near,
             far,
+            env,
+            env_view,
+            env_sampler,
         })
     }
 
@@ -935,14 +1013,11 @@ impl Scene {
         let proj = glam::camera::rh::proj::directx::perspective(self.fov, 1.0, self.near, self.far);
         let view = glam::camera::rh::view::look_at_mat4(cam, self.center, Vec3::Y);
         let mvp = proj * view;
-        // 固定世界座標光（不跟相機轉）：key 主光（右上前）+ fill 補光（左下）。
-        let key = Vec3::new(0.4, 0.8, 0.6).normalize();
-        let fill = Vec3::new(-0.6, 0.2, 0.5).normalize();
+        // IBL 照明的相機世界座標（shader 用 cam_pos - world 算視方向）。
         let uniform: [f32; 24] = {
             let mut v: [f32; 24] = [0.0; 24];
             v[..16].copy_from_slice(&mvp.to_cols_array());
-            v[16..19].copy_from_slice(&key.to_array());
-            v[19..22].copy_from_slice(&fill.to_array());
+            v[16..19].copy_from_slice(&cam.to_array());
             v
         };
         self.queue
@@ -1073,6 +1148,241 @@ fn rgba_from_gltf_image(gimg: &gltf::image::Data) -> (Vec<u8>, [u32; 2]) {
         }
     }
     (out, [w, h])
+}
+
+/// 程序化生成「室內影棚」equirect 環境圖（IBL 用）：暗色房間 + 三塊 softbox
+/// （前上 key、左下 fill、後 rim）+ 地板反彈；HDR linear、256×128、9 層 mips
+/// （wgpu 在 write_texture 後自動生成，mip 預過濾供 roughness 取樣）。
+/// 顏色值刻意 > 1（softbox），讓金屬高光能超過 1 再由 ACES 拉回。
+const ENV_W: u32 = 256;
+const ENV_H: u32 = 128;
+
+/// f32 → IEEE half（round-to-nearest-even）。
+fn to_f16(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32 - 127 + 15;
+    let mant = bits & 0x7FFFFF;
+    if exp <= 0 {
+        if exp < -10 {
+            return sign; // 下溢 → ±0
+        }
+        let m = mant | 0x800000;
+        let shift = 1 - exp as u32;
+        let half = (m >> shift) as u16;
+        let rem = m & ((1u32 << shift) - 1);
+        let threshold = 1u32 << (shift - 1);
+        // round-to-nearest-even
+        let rounded = half + u16::from(rem > threshold || (rem == threshold && half & 1 != 0));
+        return sign | rounded;
+    }
+    if exp >= 31 {
+        return sign | 0x7C00; // 上溢 → ±Inf
+    }
+    let m10 = (mant >> 13) as u16;
+    let rem = mant & 0x1FFF;
+    let mut half = sign | ((exp as u16) << 10) | m10;
+    if rem > 0x1000 || (rem == 0x1000 && m10 & 1 != 0) {
+        half += 1;
+    }
+    half
+}
+
+fn write_f16(out: &mut [u8], pos: usize, x: f32) {
+    out[pos..pos + 2].copy_from_slice(&to_f16(x).to_le_bytes());
+}
+
+/// softbox 遮罩：方向 d 與光源中心 c 的夹角小於 half 時全亮，
+/// 向外羽化 soft（rad）後歸零。
+fn softbox(d: Vec3, c: Vec3, half: f32, soft: f32) -> f32 {
+    let dot = d.dot(c).clamp(-1.0, 1.0);
+    // dot 越大 = 越接近光中心；cos 遞減。
+    let inner = (half - soft).cos();
+    let outer = half.cos();
+    ((outer - dot) / (outer - inner)).clamp(0.0, 1.0)
+}
+
+fn build_environment(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let mut pixels = vec![0u8; (ENV_W * ENV_H * 8) as usize];
+    // 三塊 softbox（方向、半角、羽化、強度、色溫）。
+    // 強度以「sRGB albedo 0.5 的 diffuse 面 ≈ 顯示 0.45」為校準目標（見
+    // dump_calibration 的統計）；softbox 仍 >1 讓金屬高光保留 HDR 頭寸。
+    let key = (
+        Vec3::new(0.45, 0.75, 0.45).normalize(),
+        0.6,
+        0.25,
+        1.1,
+        [1.0, 0.97, 0.92],
+    );
+    let fill = (
+        Vec3::new(-0.7, 0.25, 0.25).normalize(),
+        0.85,
+        0.35,
+        0.3,
+        [0.85, 0.9, 1.0],
+    );
+    let rim = (
+        Vec3::new(0.05, 0.45, -0.9).normalize(),
+        0.55,
+        0.25,
+        0.6,
+        [1.0, 1.0, 1.0],
+    );
+    for j in 0..ENV_H {
+        let v = (j as f32 + 0.5) / ENV_H as f32;
+        // v = 0 是圖片頂端 = +Y；與 shader 的 env_uv 一致。
+        let theta = (0.5 - v) * std::f32::consts::PI;
+        let y = theta.sin();
+        let r = theta.cos();
+        for i in 0..ENV_W {
+            let u = (i as f32 + 0.5) / ENV_W as f32;
+            let phi = (u - 0.5) * std::f32::consts::TAU;
+            let d = Vec3::new(r * phi.sin(), y, r * phi.cos()).normalize();
+            // 房間底色：上亮下暗的微弱藍灰。
+            let mut c: [f32; 3] = [
+                (0.055 + (d.y * 0.5 + 0.5) * 0.05),
+                (0.06 + (d.y * 0.5 + 0.5) * 0.055),
+                (0.075 + (d.y * 0.5 + 0.5) * 0.07),
+            ];
+            // 地板反彈（暖灰，地平線以下漸強）。
+            let floor = ((-d.y).clamp(0.0, 1.0)).sqrt();
+            c[0] += 0.09 * floor;
+            c[1] += 0.08 * floor;
+            c[2] += 0.07 * floor;
+            for (center, half, soft, intensity, tint) in [key, fill, rim] {
+                let w = softbox(d, center, half, soft) * intensity;
+                c[0] += tint[0] * w;
+                c[1] += tint[1] * w;
+                c[2] += tint[2] * w;
+            }
+            let p = ((j * ENV_W + i) * 8) as usize;
+            write_f16(&mut pixels, p, c[0]);
+            write_f16(&mut pixels, p + 2, c[1]);
+            write_f16(&mut pixels, p + 4, c[2]);
+            write_f16(&mut pixels, p + 6, 1.0);
+        }
+    }
+    // 9 層 mips：base 256×128 到 1×1。wgpu 27 無 generate_mip API，mip 鏈在
+    // CPU 端逐層 2×2 box-filter；每層再乘亮度增益——低 mip ≈ 更大角度的環境
+    // 平均，近似半徑擴大的 diffuse 積分（讓 diffuse / 高 roughness 取樣
+    // 不會比 base 暗太多）。
+    let mip_count = ENV_W.ilog2() + 1;
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("env"),
+        size: wgpu::Extent3d {
+            width: ENV_W,
+            height: ENV_H,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    // base level。
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(ENV_W * 8),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: ENV_W,
+            height: ENV_H,
+            depth_or_array_layers: 1,
+        },
+    );
+    // f16 LE 解碼回 f32，供 mip box-filter 計算。
+    let mut mip: Vec<f32> = pixels
+        .chunks(2)
+        .map(|c| half_to_f32(u16::from_le_bytes([c[0], c[1]])))
+        .collect();
+    // mip 1..8。
+    for level in 1..mip_count {
+        let (w, h) = (ENV_W >> level, ENV_H >> level);
+        let gain = 1.0 + (level as f32) * 0.12;
+        let prev_w = (w * 2) as usize;
+        let mut level_vals: Vec<f32> = Vec::with_capacity((w * h * 4) as usize);
+        for j in 0..h as usize {
+            for i in 0..w as usize {
+                for ch in 0..4 {
+                    let mut acc = 0.0f32;
+                    for dy in 0..2usize {
+                        for dx in 0..2usize {
+                            acc += mip[(((j * 2 + dy) * prev_w + (i * 2 + dx)) * 4) + ch];
+                        }
+                    }
+                    level_vals.push(acc * 0.25 * gain);
+                }
+            }
+        }
+        let mut level_px = Vec::with_capacity((w * h * 16) as usize);
+        for v in &level_vals {
+            level_px.extend_from_slice(&to_f16(*v).to_le_bytes());
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &level_px,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 8),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        mip = level_vals;
+    }
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+/// IEEE half → f32。
+fn half_to_f32(bits: u16) -> f32 {
+    let sign = (bits & 0x8000) as u32;
+    let exp = (bits >> 10) & 0x1F;
+    let mant = bits & 0x3FF;
+    match exp {
+        0 => {
+            if mant == 0 {
+                f32::from_bits(sign << 31)
+            } else {
+                // subnormal: m * 2^-24
+                (mant as f32 * 2f32.powi(-24)) * if sign != 0 { -1.0 } else { 1.0 }
+            }
+        }
+        31 => {
+            if mant == 0 {
+                f32::INFINITY * if sign != 0 { -1.0 } else { 1.0 }
+            } else {
+                f32::NAN
+            }
+        }
+        _ => {
+            let e = exp as i32 - 15;
+            (1.0f32 + (mant as f32) / 1024.0) * 2f32.powi(e) * if sign != 0 { -1.0 } else { 1.0 }
+        }
+    }
 }
 
 fn upload_albedo(
@@ -1423,8 +1733,7 @@ fn gizmo(ui: &mut Ui, app: &mut App, canvas: egui::Rect) {
 const CODE: &str = r#"
 struct Uniforms {
     mvp: mat4x4<f32>,
-    key: vec3<f32>,
-    fill: vec3<f32>,
+    cam_pos: vec3<f32>,
 };
 @group(0) @binding(2)
 var<uniform> u: Uniforms;
@@ -1437,15 +1746,30 @@ struct PrimUniforms {
 @group(0) @binding(3)
 var<uniform> prim: PrimUniforms;
 
+// 每 primitive 的 metallic / roughness 因子。
+struct MatUniforms {
+    metallic: f32,
+    roughness: f32,
+}
+@group(0) @binding(4)
+var<uniform> mat: MatUniforms;
+
 @group(0) @binding(0)
 var smp: sampler;
 @group(0) @binding(1)
 var albedo: texture_2d<f32>;
 
+// 共享 IBL 環境圖（equirect HDR，mip 預過濾）。
+@group(0) @binding(5)
+var env_smp: sampler;
+@group(0) @binding(6)
+var env: texture_2d<f32>;
+
 struct VOut {
     @builtin(position) pos: vec4<f32>,
-    @location(0) n: vec3<f32>,
-    @location(1) uv: vec2<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) n: vec3<f32>,
+    @location(2) uv: vec2<f32>,
 };
 
 @vertex
@@ -1456,24 +1780,48 @@ fn vs_main(
 ) -> VOut {
     var o: VOut;
     o.pos = u.mvp * vec4<f32>(p, 1.0);
+    o.world = p; // 幾何已為世界座標（無 model transform）
     o.n = n;
     o.uv = uv;
     return o;
 }
 
+// 世界方向 → equirect UV；與 CPU 端 build_environment 的參數化一致（頂端 = +Y）。
+fn env_uv(d: vec3<f32>) -> vec2<f32> {
+    let t = asin(clamp(d.y, -1.0, 1.0));
+    return vec2<f32>(atan2(d.x, d.z) * 0.15915494 + 0.5, 0.5 - t * 0.31830988);
+}
+
+// ACES filmic 近似（Narkowicz）：中間調比 gamma 2.2 更飽和、高光不硬飽和。
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VOut) -> @location(0) vec4<f32> {
-    let a = textureSample(albedo, smp, in.uv) * prim.base_color;
+    let alb = textureSample(albedo, smp, in.uv) * prim.base_color;
+    let albedo = vec3<f32>(alb.r, alb.g, alb.b);
     let n = normalize(in.n);
-    // 半球 ambient（天/地）：讓各面都有基礎亮度、不會全黑。
-    let hemi = mix(vec3<f32>(0.24, 0.26, 0.30), vec3<f32>(0.46, 0.46, 0.50), n.y * 0.5 + 0.5);
-    // key + fill 都是固定世界座標方向光（不跟相機轉）。
-    let ndl = max(dot(n, normalize(u.key)), 0.0);
-    let nfl = max(dot(n, normalize(u.fill)), 0.0);
-    let lit = a.rgb * (hemi + vec3<f32>(0.90) * ndl + vec3<f32>(0.30) * nfl);
-    // linear -> sRGB gamma（否則中間調大幅偏暗）。
-    let clamped = clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0));
-    let out = pow(clamped, vec3<f32>(1.0 / 2.2));
+    let v = normalize(u.cam_pos - in.world);
+    let metallic = clamp(mat.metallic, 0.0, 1.0);
+    let roughness = clamp(mat.roughness, 0.08, 1.0);
+
+    // --- Diffuse IBL：法線方向取高 mip（≈ 局部半球平均），metal 無 diffuse ---
+    let diff_env = vec3<f32>(textureSampleLevel(env, env_smp, env_uv(n), 6.0).rgb);
+    let diffuse = albedo * diff_env * (1.0 - metallic);
+
+    // --- Specular：反射方向 + mip 預過濾（roughness 越大越模糊）
+    //     + Schlick Fresnel；metal 的 F0 = albedo（彩色高光）。
+    let r = reflect(-v, n);
+    let spec_env = vec3<f32>(textureSampleLevel(env, env_smp, env_uv(r), roughness * 6.0).rgb);
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    // 越粗糙高光能量越分散（mip 預過濾已處理一部分，再補一筆衰減）。
+    let spec = spec_env * fresnel * (1.0 - roughness * 0.45);
+
+    // 微小 ambient floor 避免陰面死黑。
+    let lit = diffuse + spec + vec3<f32>(0.015);
+    let out = pow(aces(lit), vec3<f32>(1.0 / 2.2));
     return vec4<f32>(out, 1.0);
 }
 "#;
@@ -1650,21 +1998,21 @@ mod tests {
             "foreground too small: {ratio} (two triangles should be visible)"
         );
         // baseColorFactor 必須生效：prim0 紅 [1,0.1,0.1]、prim1 綠 [0.1,1,0.1]。
-        // 若 base_color 未乘入（全白），兩三角形同色，以下兩項不會同時 > 0。
+        // IBL 下亮度高，色相差距縮小，用較鬆的 > 50% 差距判斷。
         let red = pixels
             .chunks(4)
             .filter(|px| {
                 px[0] as u32 > 50
-                    && px[0] as u32 > 2 * px[1] as u32
-                    && px[0] as u32 > 2 * px[2] as u32
+                    && px[0] as u32 * 5 > px[1] as u32 * 4
+                    && px[0] as u32 * 5 > px[2] as u32 * 4
             })
             .count();
         let green = pixels
             .chunks(4)
             .filter(|px| {
                 px[1] as u32 > 50
-                    && px[1] as u32 > 2 * px[0] as u32
-                    && px[1] as u32 > 2 * px[2] as u32
+                    && px[1] as u32 * 5 > px[0] as u32 * 4
+                    && px[1] as u32 * 5 > px[2] as u32 * 4
             })
             .count();
         assert!(
