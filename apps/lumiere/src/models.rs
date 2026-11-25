@@ -34,6 +34,10 @@ const MAX_TOTAL_VERTICES: usize = 5_000_000;
 const MAX_TEXTURE_DIM: u32 = 8192;
 /// WASD 鍵盤 orbit 角速度（rad/s）。
 const KEY_ORBIT_SPEED: f32 = 1.2;
+/// 相機 fit 距離的 margin：fit_dist = radius / tan(fov/2) * FIT_MARGIN。
+/// 邊界球 fit 對任意視角都保證不裁切（最壞情況 = 對角直視），1.1 留 10%
+/// 餘裕；舊值 1.35 讓高瘦模型（如門）在畫面只佔七成。
+const FIT_MARGIN: f32 = 1.1;
 
 /// 相機軌道參數（球座標，围绕模型中心）。
 #[derive(Clone, Copy, Default)]
@@ -46,10 +50,11 @@ struct Camera {
 
 impl Camera {
     fn new() -> Self {
-        // 與 spike 的 "front" 角度一致：微微仰視的正面。
+        // 產品檢視慣用的 3/4 視角（yaw 45°、約 23° 俯角）：正面直視會把
+        // 模型看成 2D 剪影，3/4 角才能看出立體結構。
         Self {
-            yaw: 0.0,
-            pitch: 0.18,
+            yaw: std::f32::consts::FRAC_PI_4,
+            pitch: 0.4,
             zoom: 1.0,
         }
     }
@@ -479,7 +484,7 @@ fn run(
     // ---- 渲染迴圈：阻塞等 camera，drain 到最新，只渲染最新一幀 -----------
     // （光源在 render 內固定於世界座標，不需由外部傳入。）
     let mut scene = scene;
-    let fit_dist = radius / (fov * 0.5).tan() * 1.35;
+    let fit_dist = radius / (fov * 0.5).tan() * FIT_MARGIN;
     loop {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -1047,7 +1052,7 @@ pub(crate) fn render_offscreen_with_device(
         .map_err(|e| format!("GPU setup failed: {e}"))?;
     // Actual GPU target size (rounded up to a multiple of 64).
     let rendered = scene.size();
-    let dist = (radius / (fov * 0.5).tan()) * 1.35;
+    let dist = (radius / (fov * 0.5).tan()) * FIT_MARGIN;
     // 固定縮圖鏡頭：微微由上往正面看，顯示 3D 立體感。
     let pixels = scene
         .render(0.0, 0.35, dist, false)
@@ -1397,7 +1402,7 @@ mod tests {
             .expect("build scene");
 
         // 正前方 + 微仰視；距離 = fit。
-        let fit_dist = radius / (fov * 0.5).tan() * 1.35;
+        let fit_dist = radius / (fov * 0.5).tan() * FIT_MARGIN;
         let mut scene = scene;
         let pixels = scene.render(0.0, 0.18, fit_dist, false).expect("render");
 
@@ -1468,7 +1473,7 @@ mod tests {
         let fov = 45.0f32.to_radians();
         let near = (radius * 0.01).max(0.001);
         let far = radius * 10.0;
-        let fit_dist = radius / (fov * 0.5).tan() * 1.35;
+        let fit_dist = radius / (fov * 0.5).tan() * FIT_MARGIN;
 
         let mut scene = Scene::build(&device, &queue, &gpus, center, fov, near, far, WIDTH)
             .expect("build scene");
