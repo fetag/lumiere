@@ -1,0 +1,13 @@
+# Refresh the desktop database and icon caches after install and removal.
+# The guards keep them optional, so a minimal system without either tool
+# still installs cleanly.
+
+post_trans() {
+    update-desktop-database /usr/share/applications 2>/dev/null || true
+    gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
+}
+
+post_remove() {
+    update-desktop-database /usr/share/applications 2>/dev/null || true
+    gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
+}

@@ -1,0 +1,63 @@
+# Maintainer: Lumiere Maintainers <james.cl.lin@gmail.com>
+#
+# Installs the official prebuilt Linux release tarball from GitHub releases.
+# The tarball already carries libmpv and its runtime libraries, so the mpv
+# package is not a dependency; the layout (/opt/lumiere + /usr/bin symlink,
+# desktop entry, hicolor icons) mirrors the official .deb.
+#
+# Bump pkgver and sha256sums on every release (see README.md in this
+# directory). The sha256 comes from the release's SHA256SUMS.txt.
+
+pkgname=lumiere-bin
+pkgver=0.1.8
+pkgrel=1
+pkgdesc="Image browser and viewer (prebuilt binary from GitHub releases)"
+arch=(x86_64)
+url="https://github.com/fetag/lumiere"
+license=(GPL-3.0-or-later)
+# System libraries the release binary still resolves at runtime (X11/wayland
+# display stack and GL); everything else ships inside the tarball.
+depends=(libx11 libxcb libxcursor libxi libxrandr libxkbcommon
+         libwayland-client libgl)
+install="$pkgname.install"
+source=("https://github.com/fetag/lumiere/releases/download/v${pkgver}/lumiere-v${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('7f7331809e9ee14e387fcab4d6ac6afb3c229f47b8275dac4434a448da1173cd')
+
+package() {
+    local src="$srcdir/lumiere-v${pkgver}-linux-x86_64"
+
+    # Application under /opt, same root as the .deb. The launcher finds
+    # lumiere.bin and the bundled libraries relative to itself.
+    install -d -m 755 "$pkgdir/opt/lumiere/bin"
+    install -m 755 "$src/bin/lumiere" "$src/bin/lumiere.bin" \
+        "$pkgdir/opt/lumiere/bin"
+    install -m 644 "$src/bin/AppIcon.png" "$pkgdir/opt/lumiere/bin"
+    cp -a "$src/lib" "$pkgdir/opt/lumiere/lib"
+    cp -a "$src/share" "$pkgdir/opt/lumiere/share"
+
+    # Symlink puts `lumiere` on PATH for terminal launches with a folder
+    # argument, like the .deb does.
+    install -d -m 755 "$pkgdir/usr/bin"
+    ln -s /opt/lumiere/bin/lumiere "$pkgdir/usr/bin/lumiere"
+
+    # Desktop entry: identical fields to the .deb's, only Exec differs.
+    install -d -m 755 "$pkgdir/usr/share/applications"
+    cat > "$pkgdir/usr/share/applications/lumiere.desktop" <<'DESKTOP'
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Lumiere
+Comment=Image browser and viewer
+Exec=/opt/lumiere/bin/lumiere %F
+Icon=lumiere
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/bmp;image/gif;image/jpeg;image/png;image/tiff;image/webp;video/mp4;video/x-msvideo;
+StartupWMClass=lumiere
+StartupNotify=true
+DESKTOP
+
+    # hicolor icon-theme entries at every common panel size.
+    install -d -m 755 "$pkgdir/usr/share/icons/hicolor"
+    cp -a "$src/icons/hicolor/." "$pkgdir/usr/share/icons/hicolor/"
+}

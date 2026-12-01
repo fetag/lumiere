@@ -93,6 +93,10 @@ portable archive still depend on the system's graphics libraries and drivers.
   run, open a folder. The CI builds prove packaging, not pixels.
 - Checksums: users verify with `sha256sum -c SHA256SUMS.txt` (or the
   equivalent on their platform) against the file from the release page.
+- **Update the AUR package** (`lumiere-bin`): bump `pkgver` and
+  `sha256sums` in the AUR fork and rebuild so the signed package tracks
+  the new release. Runbook:
+  [`packaging/aur/lumiere-bin/README.md`](../packaging/aur/lumiere-bin/README.md).
 - **Start the next cycle** by adding entries to `[Unreleased]` as work lands;
   do not let it sit empty for long — that is the release buffer.
 
