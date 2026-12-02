@@ -291,10 +291,6 @@ struct Scene {
     /// 離屏 target 的邊長（方型 size x size）。
     size: u32,
     center: Vec3,
-    /// grid 地板的 LineList primitive（Option：build 時建立）。
-    grid: Option<Primitive>,
-    /// grid 用 blending 管線。
-    grid_pipeline: wgpu::RenderPipeline,
     fov: f32,
     near: f32,
     far: f32,
@@ -378,8 +374,8 @@ fn check_compression_extensions(document: &gltf::Document) -> Result<(), String>
 /// 解析 .glb bytes → GPU-ready primitives + 邊界球資訊。
 ///
 /// 與 GPU / thread 無關，可 headless 測試。回傳 `(primitives, center,
-/// radius, total_vertices, bottom)`；bottom 是邊界盒底端（grid 平面高度）。
-fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize, Vec3), String> {
+/// radius, total_vertices)`。
+fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize), String> {
     let (document, buffers, images) =
         gltf::import_slice(bytes).map_err(|e| format!("gltf import failed: {e}"))?;
 
@@ -514,13 +510,7 @@ fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize, Vec3)
         radius = 1.0;
     }
 
-    Ok((
-        gpus,
-        center,
-        radius,
-        total_vertices,
-        Vec3::new(min[0], min[1], min[2]),
-    ))
+    Ok((gpus, center, radius, total_vertices))
 }
 
 fn run(
@@ -559,14 +549,14 @@ fn run(
     }
 
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read model: {e}"))?;
-    let (gpus, center, radius, total_vertices, bottom) = parse_glb(&bytes)?;
+    let (gpus, center, radius, total_vertices) = parse_glb(&bytes)?;
 
     let fov = 45.0f32.to_radians();
     let near = (radius * 0.01).max(0.001);
     let far = radius * 10.0;
 
     let scene = Scene::build(
-        &device, &queue, &gpus, center, bottom, radius, fov, near, far, WIDTH,
+        &device, &queue, &gpus, center, fov, near, far, WIDTH,
     )
     .map_err(|e| format!("GPU setup failed: {e}"))?;
 
@@ -613,30 +603,19 @@ fn run(
 }
 
 /// pipeline 變體（共用同一 shader，只差幾何/寫入方式）：
-/// solid（Fill、寫 depth）/ wireframe（Line）/ grid（LineList、blend、不寫 depth）。
+/// solid（Fill）/ wireframe（Line）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PipelineKind {
     Solid,
     Wire,
-    Grid,
 }
 
 impl PipelineKind {
     fn polygon(self) -> wgpu::PolygonMode {
         match self {
             PipelineKind::Solid => wgpu::PolygonMode::Fill,
-            PipelineKind::Wire | PipelineKind::Grid => wgpu::PolygonMode::Line,
+            PipelineKind::Wire => wgpu::PolygonMode::Line,
         }
-    }
-    fn topology(self) -> wgpu::PrimitiveTopology {
-        match self {
-            PipelineKind::Grid => wgpu::PrimitiveTopology::LineList,
-            _ => wgpu::PrimitiveTopology::TriangleList,
-        }
-    }
-    /// 畫完模型後 grid 用 blend 疊上；其餘直接寫入。
-    const fn depth_write(self) -> bool {
-        !matches!(self, PipelineKind::Grid)
     }
 }
 
@@ -648,9 +627,6 @@ fn create_pipeline(
     label: &str,
     kind: PipelineKind,
 ) -> wgpu::RenderPipeline {
-    // grid 線條用 src-alpha blend 疊在模型/背景上（alpha 恒為 1，效果等同 src-over）。
-    let blend = kind == PipelineKind::Grid;
-    let blend_state = wgpu::BlendState::ALPHA_BLENDING;
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -674,14 +650,12 @@ fn create_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                // grid 線條用 src-alpha blend 疊在模型/背景上（alpha 恒為 1，
-                // 效果等同 src-over）。
-                blend: if blend { Some(blend_state) } else { None },
+                blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
         primitive: wgpu::PrimitiveState {
-            topology: kind.topology(),
+            topology: wgpu::PrimitiveTopology::TriangleList,
             cull_mode: if kind.polygon() == wgpu::PolygonMode::Line {
                 None
             } else {
@@ -699,7 +673,7 @@ fn create_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: kind.depth_write(),
+            depth_write_enabled: true,
             depth_compare: wgpu::CompareFunction::Less,
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
@@ -736,8 +710,6 @@ impl Scene {
         queue: &wgpu::Queue,
         gpus: &[GpuPrimitive],
         center: Vec3,
-        bottom: Vec3,
-        radius: f32,
         fov: f32,
         near: f32,
         far: f32,
@@ -865,22 +837,6 @@ impl Scene {
         } else {
             pipeline.clone()
         };
-        // grid 地板：LineList + blend + 不寫 depth（模型畫完後疊上）。
-        // 同樣需要 POLYGON_MODE_LINE；不支援時沒有 grid（fallback 無效）。
-        let grid_pipeline = if device
-            .features()
-            .contains(wgpu::Features::POLYGON_MODE_LINE)
-        {
-            create_pipeline(
-                device,
-                &shader,
-                &pipeline_layout,
-                "grid",
-                PipelineKind::Grid,
-            )
-        } else {
-            wire_pipeline.clone()
-        };
 
         // 單一 uniform buffer，所有 primitive 共用；每次 render 更新。
         // 布局：mvp(16) + key(3) + fill(3) = 22 float，16-byte 對齊到 24。
@@ -973,118 +929,6 @@ impl Scene {
             });
         }
 
-        // ---- grid 地板（LineList）：模型底端高度、9×9 線、間距 radius/4 ----
-        // 每格線用 IBL shader 上色（暗藍灰 base_color、normal +Y），所以會隨
-        // 環境光微亮；blend 疊在模型之下。spacing 為 0 時跳過（退化模型）。
-        let mut grid = None;
-        let spacing = radius * 0.25;
-        if spacing > 0.0 {
-            let cy = bottom.y;
-            let mut verts: Vec<Vertex> = Vec::new();
-            let extent = 4.0 * radius;
-            for i in -4..=4 {
-                let off = i as f32 * spacing;
-                // X 方向的線（固定 z、沿 X 軸）。
-                verts.push(Vertex {
-                    pos: [center.x - extent, cy, center.z + off],
-                    normal: [0.0, 1.0, 0.0],
-                    uv: [0.0, 0.0],
-                });
-                verts.push(Vertex {
-                    pos: [center.x + extent, cy, center.z + off],
-                    normal: [0.0, 1.0, 0.0],
-                    uv: [0.0, 0.0],
-                });
-                // Z 方向的線（固定 x、沿 Z 軸）。
-                verts.push(Vertex {
-                    pos: [center.x + off, cy, center.z - extent],
-                    normal: [0.0, 1.0, 0.0],
-                    uv: [0.0, 0.0],
-                });
-                verts.push(Vertex {
-                    pos: [center.x + off, cy, center.z + extent],
-                    normal: [0.0, 1.0, 0.0],
-                    uv: [0.0, 0.0],
-                });
-            }
-            let vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("grid-vertices"),
-                contents: bytemuck::cast_slice(&verts),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-            // 暗藍灰線條；IBL 對 +Y 法線有天花板光，base 要低才不會刺眼。
-            let grid_base_color = [0.03f32, 0.033, 0.045, 1.0];
-            let base_color_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("grid-base-color"),
-                contents: bytemuck::cast_slice(&grid_base_color),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let metal_rough = [0.0f32, 1.0];
-            let metal_rough_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("grid-metal-rough"),
-                contents: bytemuck::cast_slice(&metal_rough),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let (white_view, _white_tex) = upload_albedo(device, queue, &None);
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("grid-bg"),
-                layout: &bg_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&white_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &uniform_buf,
-                            offset: 0,
-                            size: None,
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &base_color_buf,
-                            offset: 0,
-                            size: None,
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                            buffer: &metal_rough_buf,
-                            offset: 0,
-                            size: None,
-                        }),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&env_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&env_view),
-                    },
-                ],
-            });
-            grid = Some(Primitive {
-                vbuf,
-                ibuf: device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("grid-indices"),
-                    size: 4,
-                    usage: wgpu::BufferUsages::INDEX,
-                    mapped_at_creation: false,
-                }),
-                index_count: 0,
-                index_format: wgpu::IndexFormat::Uint32,
-                bind_group,
-            });
-        }
         // MSAA 在離屏 target 做抗鋸齒（4x），render pass resolve 到單採樣
         // `resolve_target`，readback 複製 resolve 結果（MSAA texture 不能
         // 直接 copy_texture_to_buffer）。
@@ -1159,8 +1003,6 @@ impl Scene {
             fov,
             near,
             far,
-            grid,
-            grid_pipeline,
             env,
             env_view,
             env_sampler,
@@ -1239,16 +1081,6 @@ impl Scene {
                 pass.set_vertex_buffer(0, prim.vbuf.slice(..));
                 pass.set_index_buffer(prim.ibuf.slice(..), prim.index_format);
                 pass.draw_indexed(0..prim.index_count, 0, 0..1);
-            }
-            // grid 地板：blend 管線、不寫 depth（模型已寫入 depth，會遮住線）。
-            // wireframe 模式不畫 grid（線條會互相混）。
-            if !wireframe {
-                if let Some(grid) = &self.grid {
-                    pass.set_pipeline(&self.grid_pipeline);
-                    pass.set_bind_group(0, &grid.bind_group, &[]);
-                    pass.set_vertex_buffer(0, grid.vbuf.slice(..));
-                    pass.draw(0..36, 0..1);
-                }
             }
         }
         encoder.copy_texture_to_buffer(
@@ -1628,7 +1460,7 @@ pub(crate) fn render_offscreen_with_device(
     bytes: &[u8],
     size: u32,
 ) -> Result<(Vec<u8>, u32), String> {
-    let (gpus, center, radius, count, bottom) = parse_glb(bytes)?;
+    let (gpus, center, radius, count) = parse_glb(bytes)?;
     if count == 0 {
         return Err("model has no primitives".to_string());
     }
@@ -1636,7 +1468,7 @@ pub(crate) fn render_offscreen_with_device(
     let near = (radius * 0.1).max(1e-3);
     let far = radius * 10.0;
     let mut scene = Scene::build(
-        device, queue, &gpus, center, bottom, radius, fov, near, far, size,
+        device, queue, &gpus, center, fov, near, far, size,
     )
     .map_err(|e| format!("GPU setup failed: {e}"))?;
     // Actual GPU target size (rounded up to a multiple of 64).
@@ -2064,7 +1896,7 @@ mod tests {
 
     #[test]
     fn parse_glb_reads_two_primitives() {
-        let (gpus, center, radius, vertices, _bottom) = parse_glb(FIXTURE).expect("parse fixture");
+        let (gpus, center, radius, vertices) = parse_glb(FIXTURE).expect("parse fixture");
         assert_eq!(gpus.len(), 2, "two triangle primitives");
         assert_eq!(vertices, 6, "3 verts per primitive");
         for gp in &gpus {
@@ -2133,7 +1965,7 @@ mod tests {
     /// readback。無 GPU adapter 的環境（CI）直接 skip。
     #[test]
     fn render_multi_primitive_offscreen() {
-        let (gpus, center, radius, _vertices, bottom) = parse_glb(FIXTURE).expect("parse fixture");
+        let (gpus, center, radius, _vertices) = parse_glb(FIXTURE).expect("parse fixture");
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: Backends::all(),
@@ -2166,7 +1998,7 @@ mod tests {
         let near = (radius * 0.01).max(0.001);
         let far = radius * 10.0;
         let scene = Scene::build(
-            &device, &queue, &gpus, center, bottom, radius, fov, near, far, WIDTH,
+            &device, &queue, &gpus, center, fov, near, far, WIDTH,
         )
         .expect("build scene");
 
@@ -2214,7 +2046,7 @@ mod tests {
     /// （證明管線切換生效）。
     #[test]
     fn render_wireframe_differs_from_solid() {
-        let (gpus, center, radius, _vertices, bottom) = parse_glb(FIXTURE).expect("parse fixture");
+        let (gpus, center, radius, _vertices) = parse_glb(FIXTURE).expect("parse fixture");
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: Backends::all(),
@@ -2245,7 +2077,7 @@ mod tests {
         let fit_dist = radius / (fov * 0.5).tan() * FIT_MARGIN;
 
         let mut scene = Scene::build(
-            &device, &queue, &gpus, center, bottom, radius, fov, near, far, WIDTH,
+            &device, &queue, &gpus, center, fov, near, far, WIDTH,
         )
         .expect("build scene");
         let solid = scene
