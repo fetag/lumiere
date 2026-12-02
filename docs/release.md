@@ -48,6 +48,25 @@ Verify the assets and their checksums, then tag the committed source and upload
 all assets and `SHA256SUMS.txt` to the GitHub release. Confirm the tag matches
 both the workspace and application versions before publishing.
 
+### Manual `gh` publish notes (2026-12-02, v0.1.9)
+
+- `SHA256SUMS.txt` is standard `sha256sum` output (hash, two spaces, bare
+  filename) and must pass `sha256sum -c SHA256SUMS.txt`. Note the order:
+  filename-first files are not verifiable.
+- `gh release create v<ver> --draft …` attaches to the tag correctly even
+  though the URL it prints may briefly say `untagged-…`; verify with
+  `gh api repos/fetag/lumiere/releases --jq '.[] | {id, tag_name, draft}'`
+  before going further.
+- Publishing: `POST …/releases/{id}/publish` returned 404 (cause unknown,
+  release and permissions were fine); `PATCH …/releases/{id}` with
+  `{"draft": false}` works. Use the PATCH path.
+- After any fix-and-rebuild cycle, same-version artifacts are silently
+  overwritten in `dist/` and in any staging directory: re-stage every asset
+  from the fresh build and re-collect all checksums; checksums from an
+  earlier build of the same version are void.
+- Confirm each uploaded asset's digest (`gh release view … --json assets`)
+  matches the local file before publishing.
+
 ## Release workflow (not currently configured for video)
 
 Once the native video dependencies are configured on all runners, the manual
