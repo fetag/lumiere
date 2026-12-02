@@ -113,7 +113,9 @@ pub fn sort_entries(entries: &mut [Entry], key: SortKey, reverse: bool) {
             _ => {}
         }
         let ordering = match key {
-            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            // Name order is the shared tie-breaker below; computing it here
+            // as well would just repeat the same comparison a second time.
+            SortKey::Name => std::cmp::Ordering::Equal,
             SortKey::Date => a.modified.cmp(&b.modified),
             SortKey::Size => a.size.cmp(&b.size),
             SortKey::Type => a
