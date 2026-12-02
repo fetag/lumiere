@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use crate::imaging::{self, DecodeError, Decoded};
-use crate::loader::{Kind, Reply, Request};
+use crate::loader::{Kind, Reply, Request, Wakeup};
 
 /// One render job: `kind` (Thumb or Preview), target `path`, `size` (px).
 pub struct ModelThumbJob {
@@ -30,14 +30,20 @@ pub struct ModelThumbService {
 }
 
 impl ModelThumbService {
-    /// Spawn the render thread. The wgpu device is created once on that
-    /// thread and reused for every job.
+    /// Spawn the render thread. The wgpu device is initialized lazily on the
+    /// first `.glb` cache miss so folders without 3D models pay zero GPU
+    /// startup cost.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start() -> Self {
+        Self::start_with_wakeup(None)
+    }
+
+    pub fn start_with_wakeup(wakeup: Option<Wakeup>) -> Self {
         let (tx, rx) = mpsc::channel::<ModelThumbJob>();
         let (reply_tx, reply_rx) = mpsc::channel::<Reply>();
         let thread = std::thread::Builder::new()
             .name("model-thumb".into())
-            .spawn(move || run_loop(rx, reply_tx))
+            .spawn(move || run_loop(rx, reply_tx, wakeup))
             .expect("spawn model thumb thread");
         Self {
             tx,
@@ -64,18 +70,14 @@ impl ModelThumbService {
     }
 }
 
-/// Thread body: create one wgpu device, then render jobs as they arrive.
-fn run_loop(rx: mpsc::Receiver<ModelThumbJob>, reply_tx: mpsc::Sender<Reply>) {
-    // Device setup is best-effort: on a machine with no GPU we still answer
-    // every job (with an error) so the cache marks the thumbnail as failed
-    // instead of leaving a permanent `pending` marker.
-    let gpu = match setup_gpu() {
-        Ok(g) => Some(g),
-        Err(e) => {
-            log::warn!("model thumb service: {e}");
-            None
-        }
-    };
+/// Thread body: lazily create one wgpu device on the first uncached `.glb`
+/// job, then render jobs as they arrive.
+fn run_loop(
+    rx: mpsc::Receiver<ModelThumbJob>,
+    reply_tx: mpsc::Sender<Reply>,
+    wakeup: Option<Wakeup>,
+) {
+    let mut gpu: Option<Option<Gpu>> = None;
 
     // The loop exits when the sender (held by the UI) is dropped and
     // rx.recv() returns Err — that is the shutdown signal.
@@ -86,13 +88,31 @@ fn run_loop(rx: mpsc::Receiver<ModelThumbJob>, reply_tx: mpsc::Sender<Reply>) {
             size: job.size,
             generation: 0,
         };
-        let result = render_job(gpu.as_ref(), &job);
+        let path = job.path.as_path();
+        let size = job.size.max(16);
+        let result = if let Some(img) = imaging::cached_thumbnail(path, size)
+            .and_then(|file| imaging::read_cached_thumbnail(&file))
+        {
+            Ok(img.into_premultiplied())
+        } else {
+            let device = gpu.get_or_insert_with(|| match setup_gpu() {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    log::warn!("model thumb service: {e}");
+                    None
+                }
+            });
+            render_job(device.as_ref(), &job).map(Decoded::into_premultiplied)
+        };
         let reply = Reply {
             request,
             result: result.map_err(DecodeError::from_message),
         };
         if reply_tx.send(reply).is_err() {
             break; // UI gone
+        }
+        if let Some(wake) = &wakeup {
+            wake();
         }
     }
 }

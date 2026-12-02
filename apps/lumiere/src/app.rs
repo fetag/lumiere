@@ -82,6 +82,15 @@ pub struct App {
 
     pub caches: Caches,
     pub loader: Loader,
+    /// Target longest side for the viewer's initial Tier-1 LOD decode and
+    /// neighbour prefetches; updated from the canvas's physical pixel size.
+    pub(crate) viewer_lod_target: u32,
+    /// Last paging direction in the viewer (+1 forward, -1 backward) so
+    /// multi-step prefetch anticipates the user's browsing direction.
+    nav_dir: isize,
+    /// Context handle used to wake the UI immediately when background
+    /// directory listings complete.
+    repaint_ctx: Context,
     pub gif_player: crate::animation::GifPlayer,
     #[cfg(feature = "video")]
     pub video_player: crate::video::VideoPlayer,
@@ -326,7 +335,11 @@ impl App {
 
         let start_file = start.as_ref().filter(|p| p.is_file()).cloned();
         if !cfg!(test) {
-            let _ = imaging::prune_thumbnail_cache(512 * 1024 * 1024);
+            // Cache pruning stats every file in the thumbnail directory; run
+            // it off the startup path so it cannot delay the first frame.
+            std::thread::spawn(|| {
+                let _ = imaging::prune_thumbnail_cache(512 * 1024 * 1024);
+            });
         }
         let saved = if cfg!(test) {
             crate::state::State::default()
@@ -355,6 +368,14 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("/"));
 
         let (listing_tx, listing_rx) = mpsc::channel();
+        let wakeup_ctx = ctx.clone();
+        let wakeup: lumiere_desktop::loader::Wakeup = std::sync::Arc::new(move || {
+            wakeup_ctx.request_repaint();
+        });
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(4, 8);
         let mut app = Self {
             mode: Mode::Browser,
             dir: dir.clone(),
@@ -368,7 +389,10 @@ impl App {
             sidebar_dirs: Vec::new(),
             recent_dirs: Vec::new(),
             caches: Caches::default(),
-            loader: Loader::new(4),
+            loader: Loader::with_wakeup(workers, Some(wakeup.clone())),
+            viewer_lod_target: 2560,
+            nav_dir: 1,
+            repaint_ctx: ctx.clone(),
             gif_player: crate::animation::GifPlayer::default(),
             #[cfg(feature = "video")]
             video_player: crate::video::VideoPlayer::default(),
@@ -449,8 +473,52 @@ impl App {
         };
         #[cfg(feature = "models")]
         app.caches
-            .attach_model_thumbs(crate::model_thumbs::ModelThumbService::start());
+            .attach_model_thumbs(crate::model_thumbs::ModelThumbService::start_with_wakeup(
+                Some(wakeup),
+            ));
         apply_preferences(&mut app, &saved);
+        // If launched directly on an image file (CLI / Finder "Open with"),
+        // enter the viewer and start decoding that file immediately instead
+        // of waiting for the full directory scan to finish first.
+        if !cfg!(test) {
+            if let Some(file) = start_file.filter(|f| imaging::is_image(f)) {
+                let meta = std::fs::metadata(&file).ok();
+                let entry = Entry {
+                    name: file
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    ext: imaging::extension(&file),
+                    modified: meta
+                        .as_ref()
+                        .and_then(|m| m.modified().ok())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                    size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    path: file.clone(),
+                    is_dir: false,
+                    is_image: true,
+                };
+                app.entries = vec![entry];
+                app.selected = 0;
+                app.anchor = 0;
+                app.multi.insert(0);
+                app.mode = Mode::Viewer;
+                if !imaging::is_video(&file) && !imaging::is_model(&file) {
+                    let initial_size = if imaging::extension(&file) == "svg" {
+                        0
+                    } else {
+                        app.viewer_lod_target
+                    };
+                    app.caches
+                        .request(&app.loader, Kind::Full, &file, initial_size);
+                }
+                // Populate the rest of the folder in the background without
+                // clearing the image currently being decoded/displayed.
+                app.refresh_listing();
+                return app;
+            }
+        }
         app.rescan();
         app
     }
@@ -477,6 +545,7 @@ impl App {
             // Listings can involve thousands of metadata calls on networked
             // volumes. Keep that work out of egui's frame loop.
             let tx = self.listing_tx.clone();
+            let wake = self.repaint_ctx.clone();
             std::thread::spawn(move || {
                 let entries = fsmodel::read_directory(&dir, show_folders, &filter);
                 let _ = tx.send(ListingReply {
@@ -484,6 +553,7 @@ impl App {
                     entries,
                     soft: false,
                 });
+                wake.request_repaint();
             });
         }
     }
@@ -500,6 +570,7 @@ impl App {
             self.apply_listing(fsmodel::read_directory(&dir, show_folders, &filter), true);
         } else {
             let tx = self.listing_tx.clone();
+            let wake = self.repaint_ctx.clone();
             std::thread::spawn(move || {
                 let entries = fsmodel::read_directory(&dir, show_folders, &filter);
                 let _ = tx.send(ListingReply {
@@ -507,6 +578,7 @@ impl App {
                     entries,
                     soft: true,
                 });
+                wake.request_repaint();
             });
         }
     }
@@ -675,21 +747,31 @@ impl App {
             .position(|&i| i == self.selected)
             .unwrap_or(0);
         let count = indices.len();
-        let mut neighbours = Vec::with_capacity(2);
-        for delta in [1isize, -1] {
-            let next = (position as isize + delta + count as isize) as usize % count;
-            neighbours.push(self.entries[indices[next]].path.clone());
+        let dir = if self.nav_dir < 0 { -1isize } else { 1isize };
+        // Direction-aware multi-step prefetch: pull 3 steps ahead in the
+        // user's browsing direction plus 1 step behind so rapid paging hits
+        // GPU cache at 0 ms.
+        let mut neighbours = Vec::with_capacity(4);
+        for delta in [dir, -dir, dir * 2, dir * 3] {
+            let next = ((position as isize + delta).rem_euclid(count as isize)) as usize;
+            let candidate = &self.entries[indices[next]].path;
+            if candidate != &path && !neighbours.contains(candidate) {
+                neighbours.push(candidate.clone());
+            }
         }
-        for path in neighbours {
-            if imaging::is_video(&path) || imaging::is_model(&path) {
+        let lod = self.viewer_lod_target;
+        for neighbour in neighbours {
+            if imaging::is_video(&neighbour) || imaging::is_model(&neighbour) {
                 continue;
             }
-            if self.caches.full(&path).is_none() && !self.caches.full_failed(&path) {
-                let info = self.caches.info(&path);
-                if (info.width as u64) * (info.height as u64) > MAX_PREFETCH_PIXELS {
-                    continue;
-                }
-                self.caches.prefetch(&self.loader, Kind::Full, &path, 0);
+            if self.caches.full(&neighbour).is_none() && !self.caches.full_failed(&neighbour) {
+                let target = if imaging::extension(&neighbour) == "svg" {
+                    0
+                } else {
+                    lod
+                };
+                self.caches
+                    .prefetch(&self.loader, Kind::Full, &neighbour, target);
             }
         }
     }
@@ -699,6 +781,7 @@ impl App {
         if indices.is_empty() {
             return None;
         }
+        self.nav_dir = if delta < 0 { -1 } else { 1 };
         let position = indices
             .iter()
             .position(|&i| i == self.selected)

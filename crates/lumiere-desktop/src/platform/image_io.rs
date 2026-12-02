@@ -22,7 +22,23 @@ use lumiere_core::imaging::{check_decode_dimensions, Decoded};
 const CG_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
 const CG_BITMAP_BYTE_ORDER_32_BIG: u32 = 1 << 10;
 
+/// Decode with ImageIO, capping the longest side at `max_side` pixels when
+/// the source is larger (or exceeds the safe pixel budget). A capped decode
+/// bakes the EXIF transform into the pixels (the thumbnail API does that) and
+/// carries the true on-disk dimensions in `original_size`.
+pub fn decode_at(path: &Path, max_side: u32) -> Result<Decoded, String> {
+    decode_impl(path, Some(max_side.max(1)))
+}
+
 pub fn decode(path: &Path) -> Result<Decoded, String> {
+    decode_impl(path, None)
+}
+
+/// `cap` carries the longest-side limit for the capped (thumbnail) path:
+/// `Some(n)` always decodes capped at `n`; `None` caps only when the source
+/// exceeds the safe pixel budget, the classic reduced-representation path.
+fn decode_impl(path: &Path, cap: Option<u32>) -> Result<Decoded, String> {
+    let cap = cap.map(|c| c.max(1)).unwrap_or(6000);
     let bytes = path.as_os_str().as_bytes();
 
     unsafe {
@@ -54,7 +70,8 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
         if original_width == 0 || original_height == 0 {
             return Err("ImageIO returned invalid image dimensions".to_owned());
         }
-        let reduced = check_decode_dimensions(original_width, original_height).is_err();
+        let reduced = check_decode_dimensions(original_width, original_height).is_err()
+            || cap < original_width.max(original_height);
         let original_size =
             if (5..=8).contains(&dimension(kCGImagePropertyOrientation).unwrap_or(1)) {
                 (original_height, original_width)
@@ -62,7 +79,7 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
                 (original_width, original_height)
             };
         let image = if reduced {
-            let limit = CFNumber::new_i64(6000);
+            let limit = CFNumber::new_i64(cap as i64);
             let keys = [
                 kCGImageSourceCreateThumbnailFromImageAlways,
                 kCGImageSourceThumbnailMaxPixelSize,

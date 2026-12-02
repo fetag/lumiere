@@ -465,8 +465,15 @@ impl App {
             None
         };
         let arrived = self.caches.pump(ctx, &self.loader, protect.as_deref());
-        if arrived > 0 || !self.caches.pending.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(40));
+        // Workers wake the UI via `ctx.request_repaint()` the instant a decode
+        // lands, so no tight 40 ms polling loop is needed. If deferred
+        // prefetch uploads remain for the next frame, request an immediate
+        // follow-up frame; otherwise keep only a low-frequency fallback while
+        // pending work is in flight.
+        if self.caches.has_deferred() || arrived > 0 {
+            ctx.request_repaint();
+        } else if !self.caches.pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 }

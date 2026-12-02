@@ -1,5 +1,12 @@
+use fast_image_resize::{
+    images::Image as FirImage, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+};
 use image::{imageops, ImageDecoder, ImageReader, RgbaImage};
-use std::{fs, io::BufReader, path::Path};
+use std::{
+    fs,
+    io::{BufReader, Cursor},
+    path::Path,
+};
 pub const MAX_DECODE_PIXELS: u64 = 50_000_000;
 /// A decoded image in raw RGBA8 form.
 #[derive(Debug)]
@@ -25,35 +32,97 @@ impl Decoded {
         }
     }
 
-    pub fn scaled(&self, max_w: u32, max_h: u32) -> Decoded {
+    /// Build from a `DynamicImage`, marking opaque formats (JPEG, RGB PNG,
+    /// BMP, etc.) as already premultiplied: when every alpha byte is 255,
+    /// straight and premultiplied RGBA are bit-identical, so the UI thread
+    /// can upload without a per-pixel sRGB conversion pass.
+    pub fn from_dynamic(img: image::DynamicImage) -> Self {
+        let opaque = !img.color().has_alpha();
+        let mut decoded = Self::from_rgba(img.to_rgba8());
+        if opaque {
+            decoded.premultiplied = true;
+        }
+        decoded
+    }
+
+    /// Convert straight-alpha RGBA to premultiplied RGBA in place on the
+    /// worker thread so the UI thread never spends frame time premultiplying
+    /// pixels before GPU upload.
+    pub fn into_premultiplied(mut self) -> Self {
+        if self.premultiplied {
+            return self;
+        }
+        // Fast scan: if every pixel is fully opaque, no pixel changes.
+        if self.rgba.chunks_exact(4).all(|p| p[3] == 255) {
+            self.premultiplied = true;
+            return self;
+        }
+        for px in self.rgba.chunks_exact_mut(4) {
+            let a = px[3];
+            if a == 255 {
+                continue;
+            }
+            if a == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+                continue;
+            }
+            let alpha = u16::from(a);
+            px[0] = ((u16::from(px[0]) * alpha + 127) / 255) as u8;
+            px[1] = ((u16::from(px[1]) * alpha + 127) / 255) as u8;
+            px[2] = ((u16::from(px[2]) * alpha + 127) / 255) as u8;
+        }
+        self.premultiplied = true;
+        self
+    }
+
+    /// Downscale to fit `max_w × max_h`, never upscaling. Uses SIMD-accelerated
+    /// `fast_image_resize` and consumes the buffer without cloning it.
+    pub fn scaled(self, max_w: u32, max_h: u32) -> Decoded {
         if self.width == 0 || self.height == 0 {
-            return Decoded {
-                width: 0,
-                height: 0,
-                rgba: Vec::new(),
-                premultiplied: self.premultiplied,
-                original_size: self.original_size,
-            };
+            return self;
         }
         let scale = (max_w as f64 / self.width as f64).min(max_h as f64 / self.height as f64);
         let scale = scale.min(1.0);
         let w = (self.width as f64 * scale).round().max(1.0) as u32;
         let h = (self.height as f64 * scale).round().max(1.0) as u32;
         if w == self.width && h == self.height {
-            return Decoded {
-                width: self.width,
-                height: self.height,
-                rgba: self.rgba.clone(),
-                premultiplied: self.premultiplied,
-                original_size: self.original_size,
-            };
+            return self;
         }
-        let img = RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
-            .expect("rgba buffer size mismatch");
-        let out = imageops::thumbnail(&img, w, h);
-        let mut scaled = Decoded::from_rgba(out);
-        scaled.original_size = self.original_size;
-        scaled
+        let premultiplied = self.premultiplied;
+        let original_size = self.original_size;
+        if let Ok(src) = FirImage::from_vec_u8(self.width, self.height, self.rgba, PixelType::U8x4)
+        {
+            let mut dst = FirImage::new(w, h, PixelType::U8x4);
+            let mut resizer = Resizer::new();
+            let options = ResizeOptions::new()
+                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+            if resizer.resize(&src, &mut dst, Some(&options)).is_ok() {
+                return Decoded {
+                    width: w,
+                    height: h,
+                    rgba: dst.into_vec(),
+                    premultiplied,
+                    original_size,
+                };
+            }
+            // Fallback: recover buffer if resize failed unexpectedly.
+            let img = RgbaImage::from_raw(self.width, self.height, src.into_vec())
+                .expect("rgba buffer size mismatch");
+            let out = imageops::thumbnail(&img, w, h);
+            let mut scaled = Decoded::from_rgba(out);
+            scaled.premultiplied = premultiplied;
+            scaled.original_size = original_size;
+            return scaled;
+        }
+        Decoded {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+            premultiplied,
+            original_size,
+        }
     }
 }
 
@@ -69,7 +138,28 @@ pub fn decode_with_image(path: &Path) -> Result<Decoded, String> {
     let (width, height) = decoder.dimensions();
     check_decode_dimensions(width, height).map_err(|error| format!("resource limit: {error}"))?;
     let img = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
-    Ok(Decoded::from_rgba(img.to_rgba8()))
+    Ok(Decoded::from_dynamic(img))
+}
+
+/// Read the file once and decode pixels + apply EXIF orientation from the
+/// same in-memory buffer, avoiding repeated `open()` / header sniff syscalls.
+pub fn decode_with_image_oriented(path: &Path) -> Result<Decoded, String> {
+    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
+    let mut reader = ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("format failed: {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_PIXELS * 8);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().map_err(decode_error)?;
+    let (width, height) = decoder.dimensions();
+    check_decode_dimensions(width, height).map_err(|error| format!("resource limit: {error}"))?;
+    let img = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    let decoded = Decoded::from_dynamic(img);
+    Ok(apply_orientation_value(
+        read_orientation_from_bytes(&bytes).unwrap_or(1),
+        decoded,
+    ))
 }
 
 fn decode_error(error: image::ImageError) -> String {
@@ -107,7 +197,7 @@ pub fn decode_pcx(path: &Path) -> Result<Decoded, String> {
         width: w,
         height: h,
         rgba,
-        premultiplied: false,
+        premultiplied: true,
         original_size: None,
     })
 }
@@ -119,12 +209,21 @@ pub fn apply_orientation(path: &Path, img: Decoded) -> Decoded {
         return img;
     }
     let orientation = read_orientation(path).unwrap_or(1);
-    if !(2..=8).contains(&orientation) {
+    apply_orientation_value(orientation, img)
+}
+
+fn apply_orientation_value(orientation: u32, img: Decoded) -> Decoded {
+    if img.original_size.is_some() || !(2..=8).contains(&orientation) {
         return img;
     }
-    let Some(image) = RgbaImage::from_raw(img.width, img.height, img.rgba.clone()) else {
+    // `from_raw` fails exactly when the buffer length disagrees with the
+    // dimensions; check that first so the early return can keep `img`.
+    if img.rgba.len() != (img.width as usize) * (img.height as usize) * 4 {
         return img;
-    };
+    }
+    let premultiplied = img.premultiplied;
+    let image = RgbaImage::from_raw(img.width, img.height, img.rgba)
+        .expect("rgba buffer length verified");
     // Corrections per the EXIF 2.3 spec ("where the 0th row / column of the
     // stored image appears in the displayed one"), matching PIL's
     // exif_transpose table: 5 is the main-diagonal transpose, 7 the
@@ -139,14 +238,25 @@ pub fn apply_orientation(path: &Path, img: Decoded) -> Decoded {
         8 => imageops::rotate270(&image),
         _ => image,
     };
-    Decoded::from_rgba(image)
+    let mut out = Decoded::from_rgba(image);
+    out.premultiplied = premultiplied;
+    out
 }
 
 fn read_orientation(path: &Path) -> Option<u32> {
-    use exif::{In, Reader, Tag, Value};
     let file = fs::File::open(path).ok()?;
     let mut reader = BufReader::new(file);
-    let exif = Reader::new().read_from_container(&mut reader).ok()?;
+    read_orientation_from_reader(&mut reader)
+}
+
+fn read_orientation_from_bytes(bytes: &[u8]) -> Option<u32> {
+    let mut cursor = Cursor::new(bytes);
+    read_orientation_from_reader(&mut cursor)
+}
+
+fn read_orientation_from_reader<R: std::io::BufRead + std::io::Seek>(reader: &mut R) -> Option<u32> {
+    use exif::{In, Reader, Tag, Value};
+    let exif = Reader::new().read_from_container(reader).ok()?;
     let field = exif.get_field(Tag::Orientation, In::PRIMARY)?;
     match &field.value {
         Value::Short(values) => values.first().map(|v| u32::from(*v)),

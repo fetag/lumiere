@@ -68,6 +68,10 @@ pub fn view(app: &mut App, ui: &mut Ui) {
         app.model_player.clear();
     }
 
+    let canvas = ui.available_rect_before_wrap();
+    let lod_target = screen_lod_target(ui, canvas);
+    app.viewer_lod_target = lod_target;
+
     let cached = app.caches.full(&path).map(|entry| {
         (
             entry.texture.id(),
@@ -80,11 +84,16 @@ pub fn view(app: &mut App, ui: &mut Ui) {
         app.caches.protect_full(&path);
     }
     if cached.is_none() && !app.caches.full_failed(&path) {
-        app.caches.request(&app.loader, Kind::Full, &path, 0);
+        let initial_size = if crate::imaging::extension(&path) == "svg" {
+            0
+        } else {
+            lod_target
+        };
+        app.caches
+            .request(&app.loader, Kind::Full, &path, initial_size);
     }
     app.prefetch_neighbours();
 
-    let canvas = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(canvas, Sense::click_and_drag());
 
     // The canvas is one big drawn picture; tell the accessibility tree what
@@ -96,14 +105,43 @@ pub fn view(app: &mut App, ui: &mut Ui) {
         .to_owned();
 
     let Some((texture, width, height, texture_side)) = cached else {
-        // Name the picture: "what is being processed" is only useful when
-        // it says which one.
-        let status = if app.caches.full_failed(&path) {
-            format!("Failed to load {file_name}")
+        // Tier 0 (0 ms first paint): if a thumbnail or preview for this file
+        // is already in memory, display it immediately as a stand-in while
+        // the full-resolution decode finishes in the background.
+        let placeholder = (!app.caches.full_failed(&path))
+            .then(|| app.caches.any_thumb(&path))
+            .flatten()
+            .map(|t| (t.texture.id(), t.width, t.height));
+
+        if let Some((thumb_tex, tw, th)) = placeholder {
+            let rotated = app.rotation % 180 != 0;
+            let (bw, bh) = if rotated {
+                (th as f32, tw as f32)
+            } else {
+                (tw as f32, th as f32)
+            };
+            let zoom = (canvas.width() / bw.max(1.0))
+                .min(canvas.height() / bh.max(1.0))
+                .max(0.001);
+            paint_rotated(
+                ui.painter(),
+                thumb_tex,
+                canvas.center() + app.pan,
+                vec2(tw as f32 * zoom, th as f32 * zoom),
+                app.rotation as f32,
+                app.flip_h,
+                app.flip_v,
+            );
         } else {
-            format!("Loading {file_name}…")
-        };
-        status_label(ui, canvas, &status, app);
+            // Name the picture: "what is being processed" is only useful when
+            // it says which one.
+            let status = if app.caches.full_failed(&path) {
+                format!("Failed to load {file_name}")
+            } else {
+                format!("Loading {file_name}…")
+            };
+            status_label(ui, canvas, &status, app);
+        }
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label(file_name.as_str());
@@ -132,22 +170,40 @@ pub fn view(app: &mut App, ui: &mut Ui) {
         .max(0.001);
     let effective_zoom = if app.fit { fit_zoom } else { app.zoom };
     let drawn = vec2(base_w * effective_zoom, base_h * effective_zoom);
-    if crate::imaging::extension(&path) == "svg" && !app.caches.full_failed(&path) {
+    // Tier 2 (on-demand high-resolution upgrade): when zooming in beyond the
+    // currently uploaded texture's resolution — for SVGs at any zoom, and for
+    // raster images whose on-disk size exceeds the screen-LOD upload — request
+    // a sharper texture in the background and swap it in seamlessly.
+    if !app.caches.full_failed(&path) {
+        let is_svg = crate::imaging::extension(&path) == "svg";
         let cap = (ui.ctx().input(|i| i.max_texture_side) as u32)
             .clamp(512, crate::app::cache::MAX_FULL_TEXTURE_SIDE);
-        let needed = (drawn.x.max(drawn.y) * ui.ctx().pixels_per_point()).ceil() as u32;
-        let target = needed
-            .max(512)
-            .checked_next_power_of_two()
-            .unwrap_or(cap)
-            .min(cap);
-        let pending = app
-            .caches
-            .pending
-            .iter()
-            .any(|(kind, pending_path, _)| *kind == Kind::Full && pending_path == &path);
-        if target > texture_side.saturating_add(1) && !pending {
-            app.caches.request(&app.loader, Kind::Full, &path, target);
+        let source_cap = if is_svg {
+            cap
+        } else {
+            width.max(height).min(cap)
+        };
+        if source_cap > texture_side.saturating_add(1) {
+            let needed = (drawn.x.max(drawn.y) * ui.ctx().pixels_per_point()).ceil() as u32;
+            let target = if is_svg {
+                needed
+                    .max(512)
+                    .checked_next_power_of_two()
+                    .unwrap_or(source_cap)
+                    .min(source_cap)
+            } else if needed > texture_side.saturating_add(1) {
+                source_cap
+            } else {
+                0
+            };
+            let pending = app
+                .caches
+                .pending
+                .iter()
+                .any(|(kind, pending_path, _)| *kind == Kind::Full && pending_path == &path);
+            if target > texture_side.saturating_add(1) && !pending {
+                app.caches.request(&app.loader, Kind::Full, &path, target);
+            }
         }
     }
     // When the picture overflows the canvas there is room to pan, so a
@@ -319,6 +375,19 @@ pub fn view(app: &mut App, ui: &mut Ui) {
             Color32::WHITE
         },
     );
+}
+
+/// Compute the initial Tier-1 decode target for a fitted full-screen image:
+/// matches the physical canvas resolution (rounded to 512 px steps in
+/// `[1536, 3072]`) so a 48 MP photo decodes and uploads ~5× lighter while
+/// remaining pixel-sharp when fitted. Zooming in triggers Tier-2 upgrade.
+fn screen_lod_target(ui: &Ui, canvas: Rect) -> u32 {
+    let cap = (ui.ctx().input(|i| i.max_texture_side) as u32)
+        .clamp(512, crate::app::cache::MAX_FULL_TEXTURE_SIDE);
+    let ppp = ui.ctx().pixels_per_point().max(1.0);
+    let screen_px = (canvas.width().max(canvas.height()) * ppp).ceil() as u32;
+    let step = screen_px.max(1536).div_ceil(512) * 512;
+    step.min(3072).min(cap)
 }
 
 /// A status line as a real, accessible `Label` centred on the canvas, so a

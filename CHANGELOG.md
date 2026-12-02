@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster startup**: system and CJK fonts now load on a background thread
+  and hot-swap in after the first frame; the `.glb` thumbnail renderer
+  initializes its wgpu device lazily on first 3D model cache miss;
+  launching directly on an image file enters the viewer and begins decoding
+  immediately without waiting for the folder scan; and thumbnail-cache
+  pruning runs off the startup path.
+- **Faster image loading**:
+  - Replaced scalar downscaling with SIMD-accelerated `fast_image_resize`
+    (NEON/AVX2), and moved downscaling plus alpha premultiplication onto
+    the decode worker threads so the UI thread only uploads ready textures.
+  - Opaque formats (JPEG, RGB PNG, BMP, etc.) are marked premultiplied
+    directly without a per-pixel conversion pass.
+  - Raster decodes read each file once for format sniffing, dimension
+    checks, EXIF orientation, and pixel decoding instead of opening it
+    three times.
+  - Thumbnails and previews decode straight at their target size (ImageIO
+    thumbnail API on macOS for small sizes; single-open decode + SIMD
+    resize for screen LOD), and persist to a header+raw `.lthumb` disk
+    cache (~5× faster read/write than PNG, backward-compatible with
+    existing `.png` cache files).
+  - Eliminated the 40 ms UI polling delay: decode workers, 3D thumbnail
+    renders, and background directory scans now wake the UI immediately on
+    completion.
+- **Instant image switching (3-tier LOD & directional prefetch)**:
+  - Tier 0 (0 ms first paint): already-cached thumbnails/previews render
+    immediately as a stand-in while the full image decodes.
+  - Tier 1 (screen-resolution LOD): fitted full-screen images decode at
+    physical canvas resolution (1536–3072 px) instead of uploading 108 MB
+    6000 px textures; paired with a 384 MB / 24-image full cache budget,
+    15–20 images stay resident in GPU memory for instant switching.
+  - Tier 2 (on-demand zoom upgrade): zooming past the screen-LOD
+    resolution seamlessly upgrades the texture in the background up to the
+    6000 px cap.
+  - Direction-aware multi-step prefetch (`+1, +2, +3, -1`) with a 256 MB
+    memory-budgeted parallel decode gate (up to 8 worker threads),
+    per-frame GPU upload pacing that prioritizes the currently displayed
+    image, and visible-slice grid layout in the browser (eliminating full
+    folder `Vec` clones every frame).
+
 ## [0.1.8] - 2026-11-15
 
 ### Added

@@ -35,6 +35,67 @@ pub struct Reply {
 }
 
 type Queue = Arc<(Mutex<VecDeque<Request>>, Condvar)>;
+pub type Wakeup = Arc<dyn Fn() + Send + Sync>;
+
+/// Memory-budget gate for `Kind::Full` decodes: allows multiple screen-sized
+/// decodes to run in parallel across CPU cores while still preventing several
+/// huge full-resolution buffers from coexisting and spiking RSS.
+struct DecodeBudget {
+    in_flight: Mutex<usize>,
+    cvar: Condvar,
+    limit: usize,
+}
+
+struct BudgetGuard<'a> {
+    budget: &'a DecodeBudget,
+    bytes: usize,
+}
+
+impl Drop for BudgetGuard<'_> {
+    fn drop(&mut self) {
+        let mut used = self
+            .budget
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *used = used.saturating_sub(self.bytes);
+        self.budget.cvar.notify_all();
+    }
+}
+
+impl DecodeBudget {
+    fn new(limit: usize) -> Self {
+        Self {
+            in_flight: Mutex::new(0),
+            cvar: Condvar::new(),
+            limit,
+        }
+    }
+
+    fn acquire(&self, bytes: usize) -> BudgetGuard<'_> {
+        let mut used = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        // Always let a single decode run even if its estimate exceeds `limit`,
+        // so oversized images can never deadlock.
+        while *used > 0 && used.saturating_add(bytes) > self.limit {
+            used = self.cvar.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used = used.saturating_add(bytes);
+        BudgetGuard {
+            budget: self,
+            bytes,
+        }
+    }
+}
+
+fn estimated_full_bytes(size: u32) -> usize {
+    let side = if size == 0 {
+        imaging::MAX_FULL_SIDE
+    } else {
+        size.min(imaging::MAX_FULL_SIDE)
+    } as usize;
+    // Assume ~4:3 aspect ratio in RGBA8.
+    side.saturating_mul((side * 3) / 4).saturating_mul(4)
+}
 
 pub struct Loader {
     queue: Queue,
@@ -45,24 +106,27 @@ pub struct Loader {
 
 impl Loader {
     pub fn new(workers: usize) -> Self {
+        Self::with_wakeup(workers, None)
+    }
+
+    pub fn with_wakeup(workers: usize, wakeup: Option<Wakeup>) -> Self {
         let queue: Queue = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
         // Backpressure prevents decoded pixel buffers accumulating without
-        // bound while the main thread is busy or a native dialog is open.
-        let (tx, rx) = sync_channel(2);
+        // bound while the main thread is busy, while staying wide enough that
+        // parallel thumbnail/prefetch workers do not block waiting on a frame.
+        let (tx, rx) = sync_channel(32);
         let shutdown = Arc::new(AtomicBool::new(false));
-        // Serializes the pixel work of this loader's workers so that at most
-        // one full-resolution buffer is alive at a time. The production app
-        // runs a single loader; test suites run many in parallel, so the gate
-        // must be per-loader rather than a process-wide static or unrelated
-        // tests would queue behind each other's decodes and time out. The
-        // workers' clones keep it alive for as long as they run.
-        let pixel_work = Arc::new(Mutex::new(()));
+        // Allow up to ~256 MB of concurrent full-size decode buffers so
+        // screen-sized (~20 MB) prefetches decode in parallel across cores,
+        // while huge 6000 px decodes automatically serialize.
+        let budget = Arc::new(DecodeBudget::new(256 * 1024 * 1024));
 
         for _ in 0..workers {
             let queue = Arc::clone(&queue);
             let tx = tx.clone();
             let shutdown = Arc::clone(&shutdown);
-            let pixel_work = Arc::clone(&pixel_work);
+            let budget = Arc::clone(&budget);
+            let wakeup = wakeup.clone();
             let _ = thread::Builder::new()
                 .name("lumiere-decode".into())
                 .spawn(move || {
@@ -80,14 +144,12 @@ impl Loader {
                         };
                         drop(pending);
 
-                        // Include scaling and cache encoding in the gate:
-                        // serializing only decode would still let all workers
-                        // retain full-resolution buffers together. The guard
-                        // is dropped before the (possibly blocking) send so a
-                        // busy UI does not also stall the other workers.
                         let result = {
-                            let _pixel_work =
-                                pixel_work.lock().unwrap_or_else(|error| error.into_inner());
+                            let _guard = if request.kind == Kind::Full {
+                                Some(budget.acquire(estimated_full_bytes(request.size)))
+                            } else {
+                                None
+                            };
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 produce(&request)
                             }))
@@ -100,7 +162,11 @@ impl Loader {
                                 Err(DecodeError::Panic(format!("decoder panicked: {msg}")))
                             })
                         };
-                        let _ = tx.send(Reply { request, result });
+                        if tx.send(Reply { request, result }).is_ok() {
+                            if let Some(wake) = &wakeup {
+                                wake();
+                            }
+                        }
                     }
                 });
         }
@@ -219,25 +285,39 @@ fn produce(request: &Request) -> Result<Decoded, DecodeError> {
             Kind::Full if request.size == 0 => 1024,
             _ => request.size,
         };
-        return imaging::decode_svg_at_size(&request.path, size).map_err(DecodeError::from_message);
+        return imaging::decode_svg_at_size(&request.path, size)
+            .map(Decoded::into_premultiplied)
+            .map_err(DecodeError::from_message);
     }
     match request.kind {
+        // A thumbnail or preview is displayed at `size`, so decode straight
+        // at that size and premultiply on the worker thread so the UI thread
+        // only uploads ready-to-bind pixels.
         Kind::Thumb => {
             if let Some(cached) = imaging::cached_thumbnail(&request.path, request.size) {
                 if let Some(decoded) = imaging::read_cached_thumbnail(&cached) {
-                    return Ok(decoded);
+                    return Ok(decoded.into_premultiplied());
                 }
             }
-            let full = imaging::decode(&request.path)?;
-            let thumb = full.scaled(request.size, request.size);
+            let thumb = imaging::decode_at(&request.path, request.size)?.into_premultiplied();
             imaging::store_thumbnail(&request.path, request.size, &thumb);
             Ok(thumb)
         }
         Kind::Preview => {
-            let full = imaging::decode(&request.path)?;
-            Ok(full.scaled(request.size, request.size))
+            Ok(imaging::decode_at(&request.path, request.size)?.into_premultiplied())
         }
-        Kind::Full => imaging::decode(&request.path),
+        // `request.size` carries the viewer's LOD target (screen resolution on
+        // initial display, or higher when zoomed in; 0 = default full cap).
+        // Downscaling and premultiplication happen right here on the worker so
+        // the UI thread never blocks on pixel work.
+        Kind::Full => {
+            let cap = if request.size == 0 {
+                imaging::MAX_FULL_SIDE
+            } else {
+                request.size.min(imaging::MAX_FULL_SIDE)
+            };
+            Ok(imaging::decode_at(&request.path, cap)?.into_premultiplied())
+        }
     }
 }
 

@@ -434,12 +434,11 @@ pub fn grid(app: &mut App, ui: &mut Ui) {
         }
     }
 
-    // Cells mutate App and context-menu actions read its selection. Keep the
-    // model available throughout layout; taking it out made every menu action
-    // resolving selected paths see an empty directory. A snapshot also allows
-    // navigation from a cell without overwriting the newly scanned directory.
-    let entries = app.entries.clone();
-    let rows = entries.len().div_ceil(cols);
+    // Snapshot only the visible slice (typically ~20 cells) instead of cloning
+    // the entire folder Vec every frame — folders with thousands of images
+    // otherwise pay an O(N) deep clone at 60 fps.
+    let total_entries = app.entries.len();
+    let rows = total_entries.div_ceil(cols);
     let mut visible_rows = 0..0;
     if app.scroll_to_selected {
         app.scroll_to_selected = false;
@@ -460,11 +459,18 @@ pub fn grid(app: &mut App, ui: &mut Ui) {
                 let top = ui.max_rect().top() + (row as f32 - range.start as f32) * row_h;
                 ui.scroll_to_rect(Rect::from_min_size(pos2(0.0, top), vec2(1.0, cell_h)), None);
             }
+            let slice_start = (range.start * cols).min(app.entries.len());
+            let slice_end = (range.end * cols).min(app.entries.len());
+            let visible_entries: Vec<crate::fsmodel::Entry> =
+                app.entries[slice_start..slice_end].to_vec();
             for row in range {
                 ui.horizontal(|ui| {
                     for column in 0..cols {
                         let index = row * cols + column;
-                        let Some(entry) = entries.get(index) else {
+                        let Some(offset) = index.checked_sub(slice_start) else {
+                            continue;
+                        };
+                        let Some(entry) = visible_entries.get(offset) else {
                             break;
                         };
                         if let Some(hit) = thumbnail(app, ui, entry, index, cell, modifiers) {
@@ -477,16 +483,17 @@ pub fn grid(app: &mut App, ui: &mut Ui) {
 
     // Ask for the thumbnails of the rows just outside the viewport, so
     // scrolling does not show a wall of empty cells.
-    let warm = prefetch_range(visible_rows, cols, entries.len());
+    let warm = prefetch_range(visible_rows, cols, app.entries.len());
     if !warm.is_empty() {
-        for entry in entries[warm]
+        let ppp = ui.ctx().pixels_per_point();
+        let warm_paths: Vec<(PathBuf, u32)> = app.entries[warm]
             .iter()
             .filter(|e| e.is_image && !imaging::is_video(&e.path))
-        {
-            let size = svg_render_size(&entry.path, cell.thumb, ui.ctx().pixels_per_point());
-            if app.caches.thumb(&entry.path, size).is_none() {
-                app.caches
-                    .request(&app.loader, Kind::Thumb, &entry.path, size);
+            .map(|e| (e.path.clone(), svg_render_size(&e.path, cell.thumb, ppp)))
+            .collect();
+        for (path, size) in warm_paths {
+            if app.caches.thumb(&path, size).is_none() {
+                app.caches.request(&app.loader, Kind::Thumb, &path, size);
             }
         }
     }

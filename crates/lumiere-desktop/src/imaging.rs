@@ -1,14 +1,16 @@
 //! Image decoding, thumbnail generation, disk thumbnail cache and file metadata.
 
 use std::fs;
-use std::io::{BufReader, Cursor};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{error::Error, fmt};
 
-use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::{ImageDecoder, ImageReader};
 
-use lumiere_core::imaging::{apply_orientation, decode_pcx, decode_with_image};
+use lumiere_core::imaging::{
+    apply_orientation, decode_pcx, decode_with_image, decode_with_image_oriented,
+};
 /// Decoding happens before a texture can be downscaled. Keep untrusted images
 /// from making a worker allocate an unbounded RGBA buffer (four workers may
 /// decode concurrently).
@@ -57,6 +59,11 @@ impl Error for DecodeError {}
 
 #[cfg(target_os = "macos")]
 use crate::platform::image_io as macos;
+
+/// Longest side a full-size texture is uploaded at: the viewer's display
+/// is clamped to this, so the app shares this single constant with the
+/// decode pipeline and the two cannot drift apart.
+pub const MAX_FULL_SIDE: u32 = 6000;
 
 /// Extensions we know how to display.
 pub const SUPPORTED_EXTS: &[&str] = &[
@@ -144,22 +151,11 @@ pub fn decode(path: &Path) -> Result<Decoded, DecodeError> {
         };
     }
 
-    // Reject known oversized dimensions before considering a native fallback.
-    if let Some((width, height)) = pixel_size(path) {
-        if let Err(error) = check_decode_dimensions(width, height) {
-            #[cfg(target_os = "macos")]
-            if width > 0 && height > 0 {
-                return macos::decode(path).map_err(DecodeError::from_message);
-            }
-            return Err(DecodeError::ResourceLimit(error));
-        }
-    }
-
     if ext == "pcx" {
         return decode_pcx(path).map_err(DecodeError::from_message);
     }
 
-    // Native ImageIO first for the formats Apple handles best (HEIC/AVIF/TIFF).
+    // Native ImageIO first for the formats Apple handles best (HEIC/AVIF).
     #[cfg(target_os = "macos")]
     {
         if matches!(ext.as_str(), "heic" | "heif" | "hif" | "avif") {
@@ -169,9 +165,17 @@ pub fn decode(path: &Path) -> Result<Decoded, DecodeError> {
         }
     }
 
-    match decode_with_image(path) {
-        Ok(img) => Ok(apply_orientation(path, img)),
+    match decode_with_image_oriented(path) {
+        Ok(img) => Ok(img),
         Err(primary) if DecodeError::from_message(primary.clone()).is_resource_limit() => {
+            // On macOS, oversized panoramas fall back to ImageIO's reduced
+            // representation (6000px cap) instead of failing outright.
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(img) = macos::decode(path) {
+                    return Ok(img);
+                }
+            }
             Err(DecodeError::from_message(primary))
         }
         #[cfg(target_os = "macos")]
@@ -181,6 +185,95 @@ pub fn decode(path: &Path) -> Result<Decoded, DecodeError> {
         #[cfg(not(target_os = "macos"))]
         Err(primary) => Err(DecodeError::from_message(primary)),
     }
+}
+
+/// Decode with the longest side capped at `max_side` pixels (0 = no cap),
+/// preserving the original unscaled dimensions in `original_size` whenever
+/// the image was downscaled.
+///
+/// Routing is chosen by benchmarked cost:
+/// - Small targets (`<= 512 px`, grid thumbnails & inspector previews): macOS
+///   ImageIO's thumbnail API decodes straight at the target size (~5× faster).
+/// - Screen/viewer LOD targets (`> 512 px`): single-open pure-Rust decode
+///   (`zune-jpeg` etc.) + SIMD `fast_image_resize` beats ImageIO by 2–3× on
+///   JPEG/PNG/WebP, while HEIC/AVIF/RAW and oversized panoramas use ImageIO.
+pub fn decode_at(path: &Path, max_side: u32) -> Result<Decoded, DecodeError> {
+    if max_side == 0 {
+        return decode(path);
+    }
+    let ext = extension(path);
+
+    if ext == "svg" {
+        return decode_svg_at_size(path, max_side).map_err(DecodeError::from_message);
+    }
+
+    if ext == "pcx" {
+        return decode_pcx(path)
+            .map_err(DecodeError::from_message)
+            .map(|img| downscale_preserving_original(img, max_side));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let prefer_imageio = max_side <= 512
+            || matches!(
+                ext.as_str(),
+                "heic"
+                    | "heif"
+                    | "hif"
+                    | "avif"
+                    | "dng"
+                    | "cr2"
+                    | "cr3"
+                    | "nef"
+                    | "nrw"
+                    | "arw"
+                    | "srf"
+                    | "sr2"
+                    | "orf"
+                    | "rw2"
+                    | "raf"
+                    | "pef"
+                    | "raw"
+            );
+        if prefer_imageio {
+            return match macos::decode_at(path, max_side) {
+                Ok(img) => Ok(apply_orientation(path, img)),
+                Err(primary) => decode_with_image_oriented(path)
+                    .map(|img| downscale_preserving_original(img, max_side))
+                    .map_err(|fallback| DecodeError::Corrupt(format!("{primary}; {fallback}"))),
+            };
+        }
+        match decode_with_image_oriented(path) {
+            Ok(img) => Ok(downscale_preserving_original(img, max_side)),
+            Err(primary) => macos::decode_at(path, max_side)
+                .map(|img| apply_orientation(path, img))
+                .map_err(|fallback| {
+                    if DecodeError::from_message(primary.clone()).is_resource_limit() {
+                        DecodeError::from_message(primary)
+                    } else {
+                        DecodeError::Corrupt(format!("{primary}; {fallback}"))
+                    }
+                }),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        decode_with_image_oriented(path)
+            .map(|img| downscale_preserving_original(img, max_side))
+            .map_err(DecodeError::from_message)
+    }
+}
+
+fn downscale_preserving_original(mut img: Decoded, max_side: u32) -> Decoded {
+    if max_side == 0 || img.width.max(img.height) <= max_side {
+        return img;
+    }
+    if img.original_size.is_none() {
+        img.original_size = Some((img.width, img.height));
+    }
+    img.scaled(max_side, max_side)
 }
 
 /// Render a vector SVG with resvg. Unlike raster formats, an oversized
@@ -528,7 +621,10 @@ fn fnv1a(bytes: &[u8], seed: u64) -> u64 {
     hash
 }
 
-fn cache_key(path: &Path, size: u32) -> PathBuf {
+const LTHUMB_MAGIC: &[u8; 4] = b"LTH1";
+const LTHUMB_HEADER_LEN: usize = 13;
+
+fn cache_key_stem(path: &Path, size: u32) -> String {
     let lossy = path.to_string_lossy();
     let mtime = fs::metadata(path)
         .and_then(|m| m.modified())
@@ -539,23 +635,36 @@ fn cache_key(path: &Path, size: u32) -> PathBuf {
         })
         .unwrap_or(0);
     let h = fnv1a(lossy.as_bytes(), mtime);
-    PathBuf::from(format!("{h:016x}_{size}.png"))
+    format!("{h:016x}_{size}")
 }
 
 fn cached_thumbnail_in(root: &Path, path: &Path, size: u32) -> Option<PathBuf> {
-    let p = root.join(cache_key(path, size));
-    p.is_file().then_some(p)
+    let stem = cache_key_stem(path, size);
+    let raw = root.join(format!("{stem}.lthumb"));
+    if raw.is_file() {
+        return Some(raw);
+    }
+    // Backward compatibility with existing PNG thumbnail caches.
+    let png = root.join(format!("{stem}.png"));
+    png.is_file().then_some(png)
 }
 
 fn store_thumbnail_in(root: &Path, path: &Path, size: u32, img: &Decoded) -> std::io::Result<()> {
-    fs::create_dir_all(root)?;
-    let Some(rgba) = RgbaImage::from_raw(img.width, img.height, img.rgba.clone()) else {
+    let expected = (img.width as usize)
+        .saturating_mul(img.height as usize)
+        .saturating_mul(4);
+    if img.width == 0 || img.height == 0 || img.rgba.len() != expected {
         return Ok(());
-    };
-    let mut buf = Cursor::new(Vec::new());
-    rgba.write_to(&mut buf, ImageFormat::Png)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    fs::write(root.join(cache_key(path, size)), buf.into_inner())
+    }
+    fs::create_dir_all(root)?;
+    let mut buf = Vec::with_capacity(LTHUMB_HEADER_LEN + img.rgba.len());
+    buf.extend_from_slice(LTHUMB_MAGIC);
+    buf.extend_from_slice(&img.width.to_le_bytes());
+    buf.extend_from_slice(&img.height.to_le_bytes());
+    buf.push(u8::from(img.premultiplied));
+    buf.extend_from_slice(&img.rgba);
+    let stem = cache_key_stem(path, size);
+    fs::write(root.join(format!("{stem}.lthumb")), buf)
 }
 
 pub fn cached_thumbnail(path: &Path, size: u32) -> Option<PathBuf> {
@@ -574,6 +683,29 @@ pub fn store_thumbnail(path: &Path, size: u32, img: &Decoded) {
 }
 
 pub fn read_cached_thumbnail(file: &Path) -> Option<Decoded> {
+    if file.extension().and_then(|e| e.to_str()) == Some("lthumb") {
+        let bytes = fs::read(file).ok()?;
+        if bytes.len() < LTHUMB_HEADER_LEN || &bytes[0..4] != LTHUMB_MAGIC {
+            return None;
+        }
+        let width = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+        let height = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+        let premultiplied = bytes[12] != 0;
+        let rgba = bytes[LTHUMB_HEADER_LEN..].to_vec();
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if width == 0 || height == 0 || rgba.len() != expected {
+            return None;
+        }
+        return Some(Decoded {
+            width,
+            height,
+            rgba,
+            premultiplied,
+            original_size: None,
+        });
+    }
     decode_with_image(file).ok()
 }
 
@@ -641,8 +773,8 @@ pub fn clear_thumbnail_cache() -> std::io::Result<u64> {
             if entry
                 .path()
                 .extension()
-                .map(|e| e == "png")
-                .unwrap_or(false)
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e == "lthumb" || e == "png")
                 && entry
                     .file_type()
                     .map(|kind| !kind.is_symlink())
@@ -680,6 +812,7 @@ pub fn format_time(time: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::RgbaImage;
 
     fn write_png(path: &Path, w: u32, h: u32) {
         let mut img = RgbaImage::new(w, h);
@@ -839,10 +972,9 @@ mod tests {
         let dir = temp_dir("scale");
         let path = dir.join("wide.png");
         write_png(&path, 200, 100);
-        let decoded = decode(&path).unwrap();
-        let small = decoded.scaled(50, 50);
+        let small = decode(&path).unwrap().scaled(50, 50);
         assert_eq!((small.width, small.height), (50, 25));
-        let same = decoded.scaled(800, 800);
+        let same = decode(&path).unwrap().scaled(800, 800);
         assert_eq!((same.width, same.height), (200, 100));
         std::fs::remove_dir_all(&dir).unwrap();
     }

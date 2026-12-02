@@ -43,9 +43,31 @@ pub fn apply_theme(ctx: &egui::Context) {
 }
 
 /// Prefer available system fonts for UI text, with bundled fonts and a CJK
-/// fallback so Chinese file names render
-/// instead of turning into boxes.
+/// fallback so Chinese file names render instead of turning into boxes.
+///
+/// Reading ~30 MB of system fonts (SFNS + Arial Unicode) synchronously would
+/// stall startup by ~20 ms before the first frame appears, so the file reads
+/// run on a background thread and swap in via `ctx.set_fonts` as soon as they
+/// land.
 pub fn install_fonts(ctx: &egui::Context) {
+    if cfg!(test) {
+        if let Some(fonts) = build_system_fonts() {
+            ctx.set_fonts(fonts);
+        }
+        return;
+    }
+    let ctx = ctx.clone();
+    let _ = std::thread::Builder::new()
+        .name("lumiere-fonts".into())
+        .spawn(move || {
+            if let Some(fonts) = build_system_fonts() {
+                ctx.set_fonts(fonts);
+                ctx.request_repaint();
+            }
+        });
+}
+
+fn build_system_fonts() -> Option<egui::FontDefinitions> {
     let mut fonts = egui::FontDefinitions::default();
     let mut changed = false;
 
@@ -113,9 +135,7 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
 
-    if changed {
-        ctx.set_fonts(fonts);
-    }
+    changed.then_some(fonts)
 }
 
 #[cfg(any(target_os = "windows", test))]

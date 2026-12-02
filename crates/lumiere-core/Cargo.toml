@@ -22,5 +22,6 @@ image = { version = "0.25", default-features = false, features = [
     "tiff",
     "webp",
 ] }
+fast_image_resize = "5"
 kamadak-exif = "0.6.1"
 pcx = "0.2.5"

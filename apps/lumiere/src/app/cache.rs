@@ -1,6 +1,7 @@
 //! Texture and metadata caches, decode scheduling, and eviction budgets.
 
 use super::*;
+use crate::loader::Reply;
 
 pub struct ThumbEntry {
     pub texture: TextureHandle,
@@ -34,21 +35,27 @@ pub struct Caches {
     /// Thumbnail and preview decodes that failed: the grid and the preview
     /// pane would otherwise re-request the broken picture on every frame.
     failed_thumbs: HashSet<(PathBuf, u32)>,
+    /// Prefetched full-size replies held back to the next frame so uploading
+    /// several big textures at once never causes a frame drop.
+    deferred_replies: VecDeque<Reply>,
     /// GPU renderer for `.glb` thumbnails/previews (models feature only).
     #[cfg(feature = "models")]
     model_thumbs: Option<crate::model_thumbs::ModelThumbService>,
 }
 
 pub(super) const MAX_THUMBS: usize = 4000;
-pub(super) const MAX_FULLS: usize = 6;
+pub(super) const MAX_FULLS: usize = 24;
 /// Resident RGBA budgets, so a folder with thousands of images cannot grow the
-/// texture cache without bound.
+/// texture cache without bound. With screen-LOD (~20 MB/image), 384 MB holds
+/// ~15–20 instant-switch full textures in GPU memory at once.
 pub(super) const MAX_THUMB_BYTES: usize = 96 * 1024 * 1024;
-pub(super) const MAX_FULL_BYTES: usize = 192 * 1024 * 1024;
-/// Longest side of an uploaded full-size texture (~144 MB RGBA at the limit).
-pub(crate) const MAX_FULL_TEXTURE_SIDE: u32 = 6000;
-/// Neighbour prefetch skips pictures whose decode would dwarf the budget.
-pub(super) const MAX_PREFETCH_PIXELS: u64 = 50_000_000;
+pub(super) const MAX_FULL_BYTES: usize = 384 * 1024 * 1024;
+/// Longest side of an uploaded full-size texture (~144 MB RGBA at the
+/// limit). Shared with the worker side so the two cannot drift apart.
+pub(crate) const MAX_FULL_TEXTURE_SIDE: u32 = lumiere_desktop::imaging::MAX_FULL_SIDE;
+/// Limit how many background prefetched full-size textures upload in a single
+/// frame so rapid navigation stays silky smooth.
+const MAX_PREFETCH_UPLOADS_PER_FRAME: usize = 2;
 
 pub(super) fn rgba_bytes(width: u32, height: u32) -> usize {
     width as usize * height as usize * 4
@@ -57,6 +64,20 @@ pub(super) fn rgba_bytes(width: u32, height: u32) -> usize {
 impl Caches {
     pub fn thumb(&self, path: &Path, size: u32) -> Option<&ThumbEntry> {
         self.thumbs.get(&(path.to_path_buf(), size))
+    }
+
+    /// Largest already-cached thumbnail or preview for `path`, used as a 0 ms
+    /// Tier-0 placeholder while the viewer's full-size decode is in flight.
+    pub fn any_thumb(&self, path: &Path) -> Option<&ThumbEntry> {
+        self.thumbs
+            .iter()
+            .filter(|((p, _), _)| p == path)
+            .max_by_key(|((_, size), _)| *size)
+            .map(|(_, entry)| entry)
+    }
+
+    pub fn has_deferred(&self) -> bool {
+        !self.deferred_replies.is_empty()
     }
 
     pub fn full(&self, path: &Path) -> Option<&FullEntry> {
@@ -165,12 +186,32 @@ impl Caches {
     /// the LRU before eviction so a prefetch landing behind it cannot push the
     /// displayed image out (the classic viewer flicker).
     pub fn pump(&mut self, ctx: &Context, loader: &Loader, protect: Option<&Path>) -> usize {
-        // `mut` is only needed when the models feature drains the GPU service.
-        #[allow(unused_mut)]
-        let mut replies = loader.drain(24);
+        let mut incoming: Vec<Reply> = self.deferred_replies.drain(..).collect();
+        incoming.extend(loader.drain(32));
         #[cfg(feature = "models")]
         if let Some(service) = &mut self.model_thumbs {
-            replies.extend(service.drain(24));
+            incoming.extend(service.drain(24));
+        }
+        // Upload the currently displayed image first so prefetch arrivals can
+        // never delay the picture the user is looking at, and cap non-current
+        // full uploads per frame so rapid paging never drops frames.
+        let mut replies = Vec::with_capacity(incoming.len());
+        let mut prefetch_fulls = 0usize;
+        for reply in incoming {
+            let is_current_full = reply.request.kind == Kind::Full
+                && protect.is_some_and(|p| p == reply.request.path.as_path());
+            if is_current_full {
+                replies.insert(0, reply);
+            } else if reply.request.kind == Kind::Full {
+                if prefetch_fulls < MAX_PREFETCH_UPLOADS_PER_FRAME {
+                    prefetch_fulls += 1;
+                    replies.push(reply);
+                } else {
+                    self.deferred_replies.push_back(reply);
+                }
+            } else {
+                replies.push(reply);
+            }
         }
         let arrived = replies.len();
         for reply in replies {
@@ -179,6 +220,15 @@ impl Caches {
                 .remove(&(request.kind, request.path.clone(), request.size));
             let built = match reply.result {
                 Ok(decoded) => {
+                    // The logical display dimensions are the *original* image
+                    // size (the texture itself may be the clamped upload):
+                    // `original_size` carries the true dimensions for
+                    // reduced/SVG decodes, otherwise the decoded size. Read
+                    // this before `scaled` consumes the buffer.
+                    let (width, height) =
+                        decoded
+                            .original_size
+                            .map_or((decoded.width, decoded.height), |(w, h)| (w, h));
                     // Never hand the GPU a texture bigger than it advertises:
                     // an oversized upload fails, the cache entry never sticks and
                     // the viewer re-requests the same picture every frame.
@@ -216,21 +266,7 @@ impl Caches {
                         Kind::Full => TextureOptions::LINEAR,
                     };
                     let texture = ctx.load_texture(name, image, options);
-                    Some((
-                        texture,
-                        upload.width,
-                        upload.height,
-                        if request.kind == Kind::Full {
-                            decoded.original_size.map_or(decoded.width, |size| size.0)
-                        } else {
-                            decoded.width
-                        },
-                        if request.kind == Kind::Full {
-                            decoded.original_size.map_or(decoded.height, |size| size.1)
-                        } else {
-                            decoded.height
-                        },
-                    ))
+                    Some((texture, upload.width, upload.height, width, height))
                 }
                 Err(error) => {
                     log::warn!("{}: {error}", request.path.display());
@@ -271,12 +307,11 @@ impl Caches {
                 }
                 Kind::Full => {
                     let key = request.path.clone();
-                    // 背景工作可能亂序完成；較小的 SVG 結果不可覆蓋較清晰的 texture。
-                    if imaging::extension(&key) == "svg"
-                        && self
-                            .fulls
-                            .get(&key)
-                            .is_some_and(|old| old.texture_side > tex_w.max(tex_h))
+                    // 背景工作可能亂序完成；較低解析度的結果不可覆蓋已載入的較清晰 texture。
+                    if self
+                        .fulls
+                        .get(&key)
+                        .is_some_and(|old| old.texture_side > tex_w.max(tex_h))
                     {
                         continue;
                     }
