@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Windows and Linux keyboard conventions** next to the `⌘`-derived menu
+  shortcuts: F5 reloads the folder (Ctrl+R stays bound), Ctrl+Up and Alt+Up
+  walk up one level, Alt+Left and Alt+Right walk folder history (Back /
+  Forward, also in the Go menu), Alt+Enter shows the inspector (the file
+  managers' properties key, next to Ctrl+I), Ctrl+W and Ctrl+Q close the
+  window (the in-window menu's Quit key), and F11 toggles full screen.
+
 ## [0.1.9] - 2026-12-02
 
 ### Changed

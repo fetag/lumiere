@@ -784,6 +784,253 @@ fn backspace_walks_up_one_level() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Windows and Linux also answer to a few Explorer and browser conventions
+/// that sit next to the `⌘`-derived menu spellings: F5 reloads (Ctrl+R
+/// stays), Ctrl+Up walks up one level, Alt+Left / Alt+Right walk folder
+/// history (also from inside the viewer, where a bare arrow flips images),
+/// F11 toggles full screen, and Ctrl+W / Ctrl+Q close the window — the
+/// in-window menu's Quit row advertises Ctrl+Q, so both keys must emit the
+/// close viewport command.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn windows_linux_convention_keys() {
+    let dir = fixture_dir("winconv");
+    let child = dir.join("nested");
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, Some(child.clone()));
+
+    let mut time = 1.0;
+    let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+        time += 0.4;
+        let mut input = raw_input();
+        input.time = Some(time);
+        input.events = events;
+        ctx.run(input, |ctx| app.draw(ctx))
+    };
+    let key = |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        repeat: false,
+        physical_key: None,
+    };
+    /// Did this frame emit the close viewport command? An absence-only check
+    /// would pass even with no Quit binding at all, so the command itself is
+    /// the evidence.
+    fn sent_close(output: &egui::FullOutput) -> bool {
+        output.viewport_output.iter().any(|(_, viewport)| {
+            viewport
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::Close))
+        })
+    }
+
+    // Warm the first frame so the listing and layout exist.
+    frame(&mut app, vec![]);
+
+    // Alt+Up walks up one level — the file managers' parent key — even though
+    // a bare ArrowUp in the viewer means "previous image".
+    frame(
+        &mut app,
+        vec![key(egui::Key::ArrowUp, egui::Modifiers::ALT)],
+    );
+    assert_eq!(app.dir, dir, "Alt+Up must walk up one level");
+
+    // Back in the child, Ctrl+Up walks up too (the Windows ask).
+    app.set_dir(child.clone());
+    frame(
+        &mut app,
+        vec![key(egui::Key::ArrowUp, egui::Modifiers::CTRL)],
+    );
+    assert_eq!(app.dir, dir, "Ctrl+Up must walk up one level");
+
+    // F5 reloads the folder; Ctrl+R (the Nautilus key) keeps working.
+    let gen = app.listing_generation;
+    frame(&mut app, vec![key(egui::Key::F5, egui::Modifiers::NONE)]);
+    assert!(app.listing_generation > gen, "F5 must reload the folder");
+    let gen = app.listing_generation;
+    frame(&mut app, vec![key(egui::Key::R, egui::Modifiers::COMMAND)]);
+    assert!(
+        app.listing_generation > gen,
+        "Ctrl+R must still reload the folder"
+    );
+
+    // Alt+Enter shows the inspector, the file managers' properties key (next
+    // to the menu's Ctrl+I); it must not open the viewer.
+    app.show_inspector = false;
+    let mode_before = app.mode;
+    frame(&mut app, vec![key(egui::Key::Enter, egui::Modifiers::ALT)]);
+    assert!(app.show_inspector, "Alt+Enter must show the inspector");
+    assert_eq!(app.mode, mode_before, "Alt+Enter must not open the viewer");
+
+    // F11 toggles full screen on and off.
+    frame(&mut app, vec![key(egui::Key::F11, egui::Modifiers::NONE)]);
+    assert!(app.fullscreen, "F11 must enter full screen");
+    frame(&mut app, vec![key(egui::Key::F11, egui::Modifiers::NONE)]);
+    assert!(!app.fullscreen, "F11 must leave full screen");
+
+    // Ctrl+W and Ctrl+Q close the window. The in-window menu's Quit row
+    // advertises Ctrl+Q (Nautilus's quit key), so the keyboard map has to
+    // cover it; both keys must actually emit the close viewport command.
+    let (dir_before, gen_before) = (app.dir.clone(), app.listing_generation);
+    let output = frame(&mut app, vec![key(egui::Key::W, egui::Modifiers::CTRL)]);
+    assert_eq!(app.dir, dir_before, "Ctrl+W must not navigate");
+    assert_eq!(
+        app.listing_generation, gen_before,
+        "Ctrl+W must not reload the folder"
+    );
+    assert!(
+        sent_close(&output),
+        "Ctrl+W must send ViewportCommand::Close"
+    );
+    let output = frame(&mut app, vec![key(egui::Key::Q, egui::Modifiers::CTRL)]);
+    assert!(
+        sent_close(&output),
+        "Ctrl+Q must send ViewportCommand::Close"
+    );
+
+    // Alt+Left / Alt+Right walk folder history — the file managers' back and
+    // forward.
+    app.set_dir(child.clone());
+    app.set_dir(dir.clone());
+    frame(
+        &mut app,
+        vec![key(egui::Key::ArrowLeft, egui::Modifiers::ALT)],
+    );
+    assert_eq!(app.dir, child, "Alt+Left must go back a folder");
+    frame(
+        &mut app,
+        vec![key(egui::Key::ArrowRight, egui::Modifiers::ALT)],
+    );
+    assert_eq!(app.dir, dir, "Alt+Right must go forward a folder");
+
+    // The priority the convention block exists for: in the viewer a bare
+    // ArrowLeft means "previous image", and egui's logical key matching lets
+    // a NONE-modifier handler swallow an Alt+Left event, so the convention
+    // block must consume it first. From the viewer, Alt+Left walks folder
+    // history instead of flipping images.
+    app.act(Action::OpenViewer, &ctx);
+    assert_eq!(app.mode, Mode::Viewer, "the fixture must open the viewer");
+    frame(&mut app, vec![]);
+    frame(
+        &mut app,
+        vec![key(egui::Key::ArrowLeft, egui::Modifiers::ALT)],
+    );
+    assert_eq!(
+        app.dir, child,
+        "Alt+Left in the viewer must go back, not flip images"
+    );
+    assert_eq!(
+        app.mode,
+        Mode::Browser,
+        "going back from the viewer must leave the viewer"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Back / Forward walk the folder history that `set_dir` records. Session-
+/// only state, so this runs on every platform (the Alt+Left / Alt+Right keys
+/// themselves are covered by `windows_linux_convention_keys`). Covers the
+/// viewer (Back / Forward navigate out of it) and stale folders (entries
+/// removed from disk are skipped, never landed on).
+#[test]
+fn back_forward_walk_folder_history() {
+    let dir = fixture_dir("backfwd");
+    let child = dir.join("nested");
+    let deep = child.join("deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, Some(deep.clone()));
+
+    // Walk up two levels; each forward navigation records the folder it leaves.
+    app.set_dir(child.clone());
+    app.set_dir(dir.clone());
+    assert_eq!(
+        app.history_back,
+        vec![deep.clone(), child.clone()],
+        "each navigation records the folder it leaves"
+    );
+    assert!(app.history_fwd.is_empty());
+
+    // Back returns to `child`; now both stacks hold an entry, so the Go
+    // menu's Back and Forward are both live.
+    app.go_back();
+    assert_eq!(app.dir, child, "go_back returns to the previous folder");
+    assert_eq!(app.history_back, vec![deep.clone()]);
+    assert_eq!(app.history_fwd, vec![dir.clone()]);
+    assert_eq!(menu_action(&app, &["Go", "Back"]), Action::GoBack);
+    assert_eq!(menu_action(&app, &["Go", "Forward"]), Action::GoForward);
+
+    // Forward returns to `dir`.
+    app.go_forward();
+    assert_eq!(app.dir, dir, "go_forward returns to the folder");
+    assert_eq!(app.history_back, vec![deep.clone(), child.clone()]);
+    assert!(app.history_fwd.is_empty());
+
+    // A fresh forward navigation clears the Forward stack (browser rule).
+    app.go_back();
+    assert!(!app.history_fwd.is_empty());
+    app.set_dir(dir.clone());
+    assert!(
+        app.history_fwd.is_empty(),
+        "a new navigation clears Forward"
+    );
+
+    // Back / Forward work from the viewer too: they navigate folders and
+    // leave the viewer, like the Go menu's rows.
+    app.act(Action::OpenViewer, &ctx);
+    assert_eq!(app.mode, Mode::Viewer, "the fixture must open the viewer");
+    app.act(Action::GoBack, &ctx);
+    assert_eq!(app.dir, child, "GoBack from the viewer walks back");
+    assert_eq!(
+        app.mode,
+        Mode::Browser,
+        "navigating back must leave the viewer"
+    );
+    assert_eq!(app.history_back, vec![deep.clone()]);
+    assert_eq!(app.history_fwd, vec![dir.clone()]);
+    app.act(Action::GoForward, &ctx);
+    assert_eq!(app.dir, dir, "GoForward returns to the folder");
+    assert_eq!(app.mode, Mode::Browser);
+    assert_eq!(app.history_back, vec![deep.clone(), child.clone()]);
+    assert!(app.history_fwd.is_empty());
+
+    // A history folder removed from disk is skipped, not landed on: enter
+    // it, leave it (it lands on top of history_back), delete it, then Back
+    // falls through to the next live folder and pushes only the folder it
+    // actually left.
+    let gone = dir.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    app.set_dir(gone.clone());
+    app.set_dir(child.clone());
+    std::fs::remove_dir_all(&gone).unwrap();
+    app.go_back();
+    assert_eq!(
+        app.dir, dir,
+        "Back must skip the vanished folder and land below it"
+    );
+    assert_eq!(
+        app.history_fwd,
+        vec![child.clone()],
+        "skipping must push only the folder Back left"
+    );
+
+    // With only stale entries left (`child` and `deep` are gone), Back is a
+    // no-op: same folder, no new Forward entry.
+    std::fs::remove_dir_all(&child).unwrap();
+    let (dir_before, fwd_before) = (app.dir.clone(), app.history_fwd.clone());
+    app.go_back();
+    assert_eq!(app.dir, dir_before, "a stale-only stack must be a no-op");
+    assert_eq!(
+        app.history_fwd, fwd_before,
+        "a no-op Back must not push Forward"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn sort_menu_reorders_the_grid() {
     let dir = std::env::temp_dir().join("lumiere_ui_test_sortmenu");

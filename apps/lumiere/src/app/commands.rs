@@ -93,6 +93,8 @@ impl App {
                     self.set_dir(pics);
                 }
             }
+            Action::GoBack => self.go_back(),
+            Action::GoForward => self.go_forward(),
             Action::Reload => {
                 self.rescan();
                 self.caches.clear_failures();
@@ -286,6 +288,12 @@ impl App {
     /// same [`Shortcut`] values out of [`Self::menu_spec`], so the menu label and
     /// the working shortcut cannot disagree.
     ///
+    /// On Windows and Linux a few Explorer and file-manager conventions are
+    /// bound directly next to the menu spellings: F5 reloads, Ctrl+Up and
+    /// Alt+Up walk up one level, Alt+Left and Alt+Right walk folder history,
+    /// Alt+Enter shows the inspector, Ctrl+W and Ctrl+Q close the window, and
+    /// F11 toggles full screen.
+    ///
     /// A focused *text field* keeps the unmodified navigation keys for
     /// itself: Home/End move the cursor, PageUp/PageDown scroll, the arrows
     /// step it, `⌘⌫` deletes to the start of the line, and F2/Return/bare
@@ -305,6 +313,49 @@ impl App {
         let viewer_mode = self.mode == Mode::Viewer;
         ctx.input_mut(|i| {
             if !field {
+                // Windows and Linux conventions that the `⌘`-derived menu
+                // spellings do not cover. Checked before the navigation keys so
+                // Alt+Up reaches "up one level" and Alt+Left/Right reach Back /
+                // Forward even in the viewer, where a bare Arrow means "previous
+                // / next image": F5 and the menu's Ctrl+R reload; Ctrl+Up and
+                // Alt+Up walk up (next to Backspace and the menu's Ctrl+Shift+U);
+                // Alt+Left and Alt+Right walk folder history (the file managers'
+                // back and forward, next to the Go menu's Back / Forward); Alt+Enter
+                // shows the inspector (the file managers' properties key, next to
+                // the menu's Ctrl+I); Ctrl+W and Ctrl+Q close the window (the
+                // in-window menu's Quit row advertises Ctrl+Q — Nautilus's quit
+                // key — and Ctrl+W is its Windows sibling); and F11 toggles full
+                // screen (the browser convention, next to the menu's ⌃⌘F).
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::F5) {
+                        actions.push(Action::Reload);
+                    }
+                    if i.consume_key(egui::Modifiers::CTRL, egui::Key::ArrowUp) {
+                        actions.push(Action::UpFolder);
+                    }
+                    if i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp) {
+                        actions.push(Action::UpFolder);
+                    }
+                    if i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
+                        actions.push(Action::GoBack);
+                    }
+                    if i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight) {
+                        actions.push(Action::GoForward);
+                    }
+                    if i.consume_key(egui::Modifiers::ALT, egui::Key::Enter) {
+                        actions.push(Action::GetInfo);
+                    }
+                    if i.consume_key(egui::Modifiers::CTRL, egui::Key::W) {
+                        actions.push(Action::Quit);
+                    }
+                    if i.consume_key(egui::Modifiers::CTRL, egui::Key::Q) {
+                        actions.push(Action::Quit);
+                    }
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::F11) {
+                        actions.push(Action::ToggleFullscreen);
+                    }
+                }
                 if viewer_mode {
                     for key in [
                         egui::Key::Space,

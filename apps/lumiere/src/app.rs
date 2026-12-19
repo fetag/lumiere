@@ -79,6 +79,12 @@ pub struct App {
     pub sidebar_dirs: Vec<PathBuf>,
     /// Recently visited folders, most recent first.
     pub recent_dirs: Vec<PathBuf>,
+    /// Folder navigation history for Back / Forward (Alt+Left / Alt+Right).
+    /// Session-only — never written to state.ini. `history_back` holds the
+    /// folders you came from (top of stack = last element); `history_fwd`
+    /// the folders you can return to after going Back.
+    pub history_back: Vec<PathBuf>,
+    pub history_fwd: Vec<PathBuf>,
 
     pub caches: Caches,
     pub loader: Loader,
@@ -388,6 +394,8 @@ impl App {
             sidebar_focus: None,
             sidebar_dirs: Vec::new(),
             recent_dirs: Vec::new(),
+            history_back: Vec::new(),
+            history_fwd: Vec::new(),
             caches: Caches::default(),
             loader: Loader::with_wakeup(workers, Some(wakeup.clone())),
             viewer_lod_target: 2560,
@@ -645,6 +653,19 @@ impl App {
         if !dir.is_dir() {
             return;
         }
+        // Remember the folder we leave so Back can return to it; a new
+        // forward navigation clears the Forward stack, like every browser.
+        if dir != self.dir {
+            self.history_back.push(self.dir.clone());
+            self.history_fwd.clear();
+        }
+        self.apply_dir(dir);
+    }
+
+    /// The body of a folder change, without touching the Back/Forward
+    /// history. `go_back`/`go_forward` use this so restoring history does not
+    /// re-record the move.
+    fn apply_dir(&mut self, dir: PathBuf) {
         self.pending_select = None;
         self.dir = dir;
         self.selected = 0;
@@ -655,6 +676,29 @@ impl App {
         self.recent_dirs.retain(|p| p != &self.dir);
         self.recent_dirs.insert(0, self.dir.clone());
         self.recent_dirs.truncate(5);
+    }
+
+    /// Back: return to the most recent folder in `history_back`. Entries whose
+    /// folder no longer exists are skipped.
+    pub fn go_back(&mut self) {
+        while let Some(target) = self.history_back.pop() {
+            if target.is_dir() {
+                self.history_fwd.push(self.dir.clone());
+                self.apply_dir(target);
+                return;
+            }
+        }
+    }
+
+    /// Forward: the mirror of `go_back`.
+    pub fn go_forward(&mut self) {
+        while let Some(target) = self.history_fwd.pop() {
+            if target.is_dir() {
+                self.history_back.push(self.dir.clone());
+                self.apply_dir(target);
+                return;
+            }
+        }
     }
 
     /// Open a document received from Finder/LaunchServices in the viewer.

@@ -168,6 +168,9 @@ impl App {
             };
 
         let go = vec![
+            Item::command("Back", Action::GoBack).with_enabled(!self.history_back.is_empty()),
+            Item::command("Forward", Action::GoForward).with_enabled(!self.history_fwd.is_empty()),
+            Item::Separator,
             Item::key(
                 "Up One Level",
                 Action::UpFolder,

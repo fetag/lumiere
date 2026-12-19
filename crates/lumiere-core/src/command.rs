@@ -15,6 +15,8 @@ pub enum Action {
     UpFolder,
     GoHome,
     GoPictures,
+    GoBack,
+    GoForward,
     Reload,
     MoveToTrash,
     GetInfo,
