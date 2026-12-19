@@ -96,8 +96,8 @@ impl Decoded {
         {
             let mut dst = FirImage::new(w, h, PixelType::U8x4);
             let mut resizer = Resizer::new();
-            let options = ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+            let options =
+                ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
             if resizer.resize(&src, &mut dst, Some(&options)).is_ok() {
                 return Decoded {
                     width: w,
@@ -222,8 +222,8 @@ fn apply_orientation_value(orientation: u32, img: Decoded) -> Decoded {
         return img;
     }
     let premultiplied = img.premultiplied;
-    let image = RgbaImage::from_raw(img.width, img.height, img.rgba)
-        .expect("rgba buffer length verified");
+    let image =
+        RgbaImage::from_raw(img.width, img.height, img.rgba).expect("rgba buffer length verified");
     // Corrections per the EXIF 2.3 spec ("where the 0th row / column of the
     // stored image appears in the displayed one"), matching PIL's
     // exif_transpose table: 5 is the main-diagonal transpose, 7 the
@@ -254,7 +254,9 @@ fn read_orientation_from_bytes(bytes: &[u8]) -> Option<u32> {
     read_orientation_from_reader(&mut cursor)
 }
 
-fn read_orientation_from_reader<R: std::io::BufRead + std::io::Seek>(reader: &mut R) -> Option<u32> {
+fn read_orientation_from_reader<R: std::io::BufRead + std::io::Seek>(
+    reader: &mut R,
+) -> Option<u32> {
     use exif::{In, Reader, Tag, Value};
     let exif = Reader::new().read_from_container(reader).ok()?;
     let field = exif.get_field(Tag::Orientation, In::PRIMARY)?;

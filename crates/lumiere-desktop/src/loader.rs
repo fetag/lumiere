@@ -303,9 +303,7 @@ fn produce(request: &Request) -> Result<Decoded, DecodeError> {
             imaging::store_thumbnail(&request.path, request.size, &thumb);
             Ok(thumb)
         }
-        Kind::Preview => {
-            Ok(imaging::decode_at(&request.path, request.size)?.into_premultiplied())
-        }
+        Kind::Preview => Ok(imaging::decode_at(&request.path, request.size)?.into_premultiplied()),
         // `request.size` carries the viewer's LOD target (screen resolution on
         // initial display, or higher when zoomed in; 0 = default full cap).
         // Downscaling and premultiplication happen right here on the worker so

@@ -555,10 +555,8 @@ fn run(
     let near = (radius * 0.01).max(0.001);
     let far = radius * 10.0;
 
-    let scene = Scene::build(
-        &device, &queue, &gpus, center, fov, near, far, WIDTH,
-    )
-    .map_err(|e| format!("GPU setup failed: {e}"))?;
+    let scene = Scene::build(&device, &queue, &gpus, center, fov, near, far, WIDTH)
+        .map_err(|e| format!("GPU setup failed: {e}"))?;
 
     let _ = events.send(Event::Meta {
         primitives: gpus.len(),
@@ -1467,10 +1465,8 @@ pub(crate) fn render_offscreen_with_device(
     let fov = 45.0f32.to_radians();
     let near = (radius * 0.1).max(1e-3);
     let far = radius * 10.0;
-    let mut scene = Scene::build(
-        device, queue, &gpus, center, fov, near, far, size,
-    )
-    .map_err(|e| format!("GPU setup failed: {e}"))?;
+    let mut scene = Scene::build(device, queue, &gpus, center, fov, near, far, size)
+        .map_err(|e| format!("GPU setup failed: {e}"))?;
     // Actual GPU target size (rounded up to a multiple of 64).
     let rendered = scene.size();
     let dist = (radius / (fov * 0.5).tan()) * FIT_MARGIN;
@@ -1997,10 +1993,8 @@ mod tests {
         let fov = 45.0f32.to_radians();
         let near = (radius * 0.01).max(0.001);
         let far = radius * 10.0;
-        let scene = Scene::build(
-            &device, &queue, &gpus, center, fov, near, far, WIDTH,
-        )
-        .expect("build scene");
+        let scene = Scene::build(&device, &queue, &gpus, center, fov, near, far, WIDTH)
+            .expect("build scene");
 
         // 正前方 + 微仰視；距離 = fit。
         let fit_dist = radius / (fov * 0.5).tan() * FIT_MARGIN;
@@ -2076,10 +2070,8 @@ mod tests {
         let far = radius * 10.0;
         let fit_dist = radius / (fov * 0.5).tan() * FIT_MARGIN;
 
-        let mut scene = Scene::build(
-            &device, &queue, &gpus, center, fov, near, far, WIDTH,
-        )
-        .expect("build scene");
+        let mut scene = Scene::build(&device, &queue, &gpus, center, fov, near, far, WIDTH)
+            .expect("build scene");
         let solid = scene
             .render(0.0, 0.18, fit_dist, false)
             .expect("solid render");

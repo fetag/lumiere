@@ -225,10 +225,9 @@ impl Caches {
                     // `original_size` carries the true dimensions for
                     // reduced/SVG decodes, otherwise the decoded size. Read
                     // this before `scaled` consumes the buffer.
-                    let (width, height) =
-                        decoded
-                            .original_size
-                            .map_or((decoded.width, decoded.height), |(w, h)| (w, h));
+                    let (width, height) = decoded
+                        .original_size
+                        .map_or((decoded.width, decoded.height), |(w, h)| (w, h));
                     // Never hand the GPU a texture bigger than it advertises:
                     // an oversized upload fails, the cache entry never sticks and
                     // the viewer re-requests the same picture every frame.
