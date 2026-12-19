@@ -299,6 +299,12 @@ fn key_equivalent(shortcut: Shortcut) -> (Retained<NSString>, NSEventModifierFla
         Key::Char(c) => c.to_lowercase().to_string(),
         Key::Return => "\r".to_owned(),
         Key::Delete => "\u{8}".to_owned(),
+        // Navigation keys `handle_keys` binds on Windows and Linux only; the
+        // macOS menu keeps those rows as plain commands, so no key equivalent
+        // is produced for them. These arms only keep the match exhaustive.
+        Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::PageUp | Key::PageDown => {
+            String::new()
+        }
     };
     (NSString::from_str(&character), mask)
 }

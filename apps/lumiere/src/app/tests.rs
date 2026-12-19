@@ -510,6 +510,86 @@ fn menu_shortcuts_are_the_keyboard_map() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The Go menu advertises the navigation keys `handle_keys` binds on Windows
+/// and Linux: Back / Forward are Alt+Left / Alt+Right, and First / Previous /
+/// Next / Last Image are Home / Page Up / Page Down / End. The hint strings
+/// themselves are covered by `menu_model`'s unit tests; this checks the menu
+/// actually carries them on the platforms that bind the keys.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn go_menu_advertises_navigation_shortcuts() {
+    let dir = fixture_dir("gonavhints");
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, Some(dir.clone()));
+    let _ = ctx.run(raw_input(), |ctx| app.draw(ctx));
+
+    let declared = app.shortcuts();
+    let hint = |action: Action| {
+        declared
+            .iter()
+            .copied()
+            .find(|(_, declared_action)| *declared_action == action)
+            .map(|(shortcut, _)| shortcut.display())
+    };
+
+    assert_eq!(hint(Action::GoBack).as_deref(), Some("Alt+\u{2190}"));
+    assert_eq!(hint(Action::GoForward).as_deref(), Some("Alt+\u{2192}"));
+    assert_eq!(hint(Action::FirstImage).as_deref(), Some("Home"));
+    assert_eq!(hint(Action::PrevImage).as_deref(), Some("Page Up"));
+    assert_eq!(hint(Action::NextImage).as_deref(), Some("Page Down"));
+    assert_eq!(hint(Action::LastImage).as_deref(), Some("End"));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A focused text field keeps the navigation keys for cursor work, so the Go
+/// menu withdraws its navigation hints while the field owns the keyboard — the
+/// same deal `key_item` makes for the editing keys.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn go_menu_withdraws_navigation_shortcuts_over_a_focused_field() {
+    let dir = fixture_dir("gonavfield");
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, Some(dir.clone()));
+
+    let mut time = 1.0;
+    let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+        time += 0.4;
+        let mut input = raw_input();
+        input.time = Some(time);
+        input.events = events;
+        ctx.run(input, |ctx| app.draw(ctx))
+    };
+    frame(&mut app, vec![]);
+    let field = app
+        .text_field_ids
+        .first()
+        .copied()
+        .expect("the browser lays out a text field");
+    ctx.memory_mut(|m| m.request_focus(field));
+    frame(&mut app, vec![]);
+    assert!(app.text_focused, "the field should own the keyboard");
+
+    let declared = app.shortcuts();
+    for action in [
+        Action::GoBack,
+        Action::GoForward,
+        Action::FirstImage,
+        Action::PrevImage,
+        Action::NextImage,
+        Action::LastImage,
+    ] {
+        assert!(
+            !declared
+                .iter()
+                .any(|(_, declared_action)| *declared_action == action),
+            "{action:?} must stay out of the keyboard map while a field is focused"
+        );
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The grid is painted, not built from widgets, so without an explicit
 /// accessible name a screen reader hears nothing at all.
 #[test]

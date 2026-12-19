@@ -168,8 +168,18 @@ impl App {
             };
 
         let go = vec![
-            Item::command("Back", Action::GoBack).with_enabled(!self.history_back.is_empty()),
-            Item::command("Forward", Action::GoForward).with_enabled(!self.history_fwd.is_empty()),
+            self.nav_item(
+                "Back",
+                Action::GoBack,
+                Shortcut::plain(Key::ArrowLeft).option(),
+                !self.history_back.is_empty(),
+            ),
+            self.nav_item(
+                "Forward",
+                Action::GoForward,
+                Shortcut::plain(Key::ArrowRight).option(),
+                !self.history_fwd.is_empty(),
+            ),
             Item::Separator,
             Item::key(
                 "Up One Level",
@@ -187,10 +197,30 @@ impl App {
                 Shortcut::cmd(Key::Char('p')).shift(),
             ),
             Item::Separator,
-            Item::command("First Image", Action::FirstImage),
-            Item::command("Previous Image", Action::PrevImage),
-            Item::command("Next Image", Action::NextImage),
-            Item::command("Last Image", Action::LastImage),
+            self.nav_item(
+                "First Image",
+                Action::FirstImage,
+                Shortcut::plain(Key::Home),
+                true,
+            ),
+            self.nav_item(
+                "Previous Image",
+                Action::PrevImage,
+                Shortcut::plain(Key::PageUp),
+                true,
+            ),
+            self.nav_item(
+                "Next Image",
+                Action::NextImage,
+                Shortcut::plain(Key::PageDown),
+                true,
+            ),
+            self.nav_item(
+                "Last Image",
+                Action::LastImage,
+                Shortcut::plain(Key::End),
+                true,
+            ),
             Item::Separator,
             view_image.with_enabled(has_image),
             Item::Command {
@@ -238,6 +268,28 @@ impl App {
         } else {
             Item::key(label, action, shortcut)
         }
+    }
+
+    /// A Go-menu row that advertises its keyboard shortcut on Windows and
+    /// Linux, where `handle_keys` binds it. The binding itself stays in
+    /// `handle_keys`; this only makes the menu self-documenting. macOS keeps
+    /// the row a plain command (these keys are not macOS menu conventions
+    /// there), and while a text field owns the keyboard the row drops its
+    /// shortcut so the keys keep doing cursor work instead of navigating.
+    pub(super) fn nav_item(
+        &self,
+        label: &str,
+        action: Action,
+        shortcut: Shortcut,
+        enabled: bool,
+    ) -> Item {
+        let advertise = cfg!(not(target_os = "macos")) && !self.text_focused;
+        let item = if advertise {
+            Item::key(label, action, shortcut)
+        } else {
+            Item::command(label, action)
+        };
+        item.with_enabled(enabled)
     }
 
     /// Every shortcut the menus declare, most specific modifier set first:

@@ -6,6 +6,12 @@ pub enum Key {
     Return,
     /// The backspace key, drawn as `\u{232B}`.
     Delete,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
 }
 
 /// A menu shortcut. Modifier state is explicit so the same value can become an
@@ -80,6 +86,12 @@ impl Shortcut {
                 // Linux (the Explorer convention); plain Backspace is
                 // "up one level" and is bound there, not to trash.
                 Key::Delete => "Delete".to_owned(),
+                Key::ArrowLeft => "\u{2190}".to_owned(),
+                Key::ArrowRight => "\u{2192}".to_owned(),
+                Key::Home => "Home".to_owned(),
+                Key::End => "End".to_owned(),
+                Key::PageUp => "Page Up".to_owned(),
+                Key::PageDown => "Page Down".to_owned(),
             });
             return parts.join("+");
         }
@@ -100,6 +112,12 @@ impl Shortcut {
             Key::Char(c) => return format!("{out}{}", c.to_uppercase()),
             Key::Return => "\u{21A9}",
             Key::Delete => "\u{232B}",
+            Key::ArrowLeft => "\u{2190}",
+            Key::ArrowRight => "\u{2192}",
+            Key::Home => "Home",
+            Key::End => "End",
+            Key::PageUp => "Page Up",
+            Key::PageDown => "Page Down",
         });
         out
     }
@@ -260,6 +278,35 @@ mod tests {
         assert_eq!(
             Shortcut::plain(Key::Return).display_for_macos(false),
             "Enter"
+        );
+    }
+
+    #[test]
+    fn navigation_shortcuts_display_on_windows_and_linux() {
+        // The Go menu advertises these on Windows and Linux, where
+        // `handle_keys` binds them, so the hint must read exactly as those
+        // platforms name the keys.
+        assert_eq!(
+            Shortcut::plain(Key::ArrowLeft)
+                .option()
+                .display_for_macos(false),
+            "Alt+\u{2190}"
+        );
+        assert_eq!(
+            Shortcut::plain(Key::ArrowRight)
+                .option()
+                .display_for_macos(false),
+            "Alt+\u{2192}"
+        );
+        assert_eq!(Shortcut::plain(Key::Home).display_for_macos(false), "Home");
+        assert_eq!(Shortcut::plain(Key::End).display_for_macos(false), "End");
+        assert_eq!(
+            Shortcut::plain(Key::PageUp).display_for_macos(false),
+            "Page Up"
+        );
+        assert_eq!(
+            Shortcut::plain(Key::PageDown).display_for_macos(false),
+            "Page Down"
         );
     }
 }

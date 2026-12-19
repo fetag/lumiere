@@ -1655,6 +1655,12 @@ fn egui_keys(key: Key) -> Vec<egui::Key> {
                 vec![egui::Key::Delete]
             }
         }
+        Key::ArrowLeft => vec![egui::Key::ArrowLeft],
+        Key::ArrowRight => vec![egui::Key::ArrowRight],
+        Key::Home => vec![egui::Key::Home],
+        Key::End => vec![egui::Key::End],
+        Key::PageUp => vec![egui::Key::PageUp],
+        Key::PageDown => vec![egui::Key::PageDown],
     }
 }
 

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Forward, also in the Go menu), Alt+Enter shows the inspector (the file
   managers' properties key, next to Ctrl+I), Ctrl+W and Ctrl+Q close the
   window (the in-window menu's Quit key), and F11 toggles full screen.
+- **Go menu navigation rows now show their keys** on Windows and Linux:
+  Back / Forward read `Alt+←` / `Alt+→`, and First / Previous / Next / Last
+  Image read `Home` / `Page Up` / `Page Down` / `End`, so the shortcuts are
+  discoverable from the menu itself.
 
 ## [0.1.9] - 2026-12-02
 
