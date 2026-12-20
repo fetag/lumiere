@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The macOS release asset is now a `.dmg` disk image with a
+  drag-to-Applications layout instead of a `.zip` archive; first-launch
+  Gatekeeper behaviour is unchanged (the app remains ad-hoc signed).
+
 ## [0.1.10] - 2026-12-20
 
 ### Added

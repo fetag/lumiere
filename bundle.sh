@@ -123,17 +123,28 @@ cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Contents/Resources/"
 cp -R third-party/iina-1.5.0 "$APP/Contents/Resources/"
 
 # Ad-hoc signature so Gatekeeper lets a locally built app run.
-# For distribution replace "-" with a Developer ID identity and notarize:
+# For distribution replace "-" with a Developer ID identity and notarize
+# the outermost container (the .dmg):
 #   codesign --force --options runtime --sign "Developer ID Application: ..." "$APP"
-#   xcrun notarytool submit --wait "$APP.zip"
+#   xcrun notarytool submit --wait "$DMG"
 codesign --force --deep --sign - "$APP"
 
-# Package the .app into a distributable zip, named like the Linux and
-# Windows bundles: lumiere-v<version>-macos-<arch>.zip
+# Package the .app into a distributable DMG with the standard
+# drag-to-Applications layout, named like the Linux and Windows bundles:
+# lumiere-v<version>-macos-<arch>.dmg. hdiutil ships with macOS, so this
+# adds no build dependency. (macOS 27 marks hdiutil deprecated in favour
+# of `diskutil image`; create/verify still work unchanged.)
 NAME="lumiere-v${VERSION}-macos-${ARCH}"
-ARCHIVE="$OUT/${NAME}.zip"
-rm -f "$ARCHIVE"
-ditto -c -k --keepParent "$APP" "$ARCHIVE"
+DMG="$OUT/${NAME}.dmg"
+# The staging folder must not contain the output image: hdiutil would
+# snapshot the partially written .dmg into the image itself.
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/lumiere-dmg.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+ditto "$APP" "$STAGE/Lumiere.app"
+ln -s /Applications "$STAGE/Applications"
+rm -f "$DMG"
+hdiutil create -volname "Lumiere" -srcfolder "$STAGE" -ov -format UDZO -fs APFS "$DMG"
+hdiutil verify "$DMG"
 
 echo "built $APP"
-echo "built $ARCHIVE"
+echo "built $DMG"

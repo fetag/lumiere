@@ -88,14 +88,14 @@ Once the native video dependencies are configured on all runners, the manual
 
 | Asset | Contents | Coverage |
 | --- | --- | --- |
-| `lumiere-v<version>-macos-arm64.zip` | `Lumiere.app`, ad-hoc signed; first launch needs the Gatekeeper exception (see README) | Apple Silicon only — Intel Macs are not targeted |
+| `lumiere-v<version>-macos-arm64.dmg` | `Lumiere.app` with a drag-to-Applications layout, ad-hoc signed; first launch needs the Gatekeeper exception (see README) | Apple Silicon only — Intel Macs are not targeted |
 | `lumiere-v<version>-linux-x86_64.tar.gz` | portable directory: binary + `AppIcon.png`, per-user installer, desktop launcher, hicolor icon-theme entries | x86_64 Linux only |
 | `lumiere-v<version>-linux-x86_64.deb` | system package: `/opt/lumiere` + a `/usr/bin` symlink, desktop launcher and hicolor icons; install with `dpkg -i` or `apt install` | x86_64 Linux (Debian family) |
 | `lumiere-v<version>-linux-x86_64.AppImage` | portable executable: run directly, no install; requires system graphics libraries and FUSE (or extract-and-run) | x86_64 Linux only |
 | `lumiere-v<version>-windows-x86_64.zip` | portable directory: executable (window icon compiled in, Authenticode-signed) + `AppIcon.png` for the in-window About panel | x86_64 Windows only |
 
 Every asset shares the prefix `lumiere-v<version>-<os>-<arch>`; only the
-suffix is platform-specific (`.zip`, `.tar.gz`, `.deb`, `.AppImage`). The
+suffix is platform-specific (`.zip`, `.dmg`, `.tar.gz`, `.deb`, `.AppImage`). The
 `.deb` and AppImage keep that shared filename even though a native apt
 repository would name the package `lumiere_<version>_<dpkg-arch>.deb` — dpkg
 reads the metadata inside, not the filename. Keep the shared prefix if a new

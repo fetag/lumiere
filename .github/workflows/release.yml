@@ -42,7 +42,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/*.zip
+          path: dist/*.dmg
 
   build-linux:
     needs: check-version
@@ -95,7 +95,7 @@ jobs:
       - name: SHA-256 checksums
         run: |
           cd artifacts
-          find . -type f \( -name '*.zip' -o -name '*.tar.gz' \
+          find . -type f \( -name '*.zip' -o -name '*.dmg' -o -name '*.tar.gz' \
             -o -name '*.deb' -o -name '*.AppImage' \) -print0 \
             | xargs -0 sha256sum \
             | sed 's|  \./[^/]*/|  |' \
@@ -109,6 +109,7 @@ jobs:
           name: ${{ steps.release_title.outputs.name }}
           files: |
             artifacts/**/*.zip
+            artifacts/**/*.dmg
             artifacts/**/*.tar.gz
             artifacts/**/*.deb
             artifacts/**/*.AppImage

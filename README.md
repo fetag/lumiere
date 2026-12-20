@@ -30,7 +30,7 @@ Visit the [Releases](https://github.com/fetag/lumiere/releases/latest) page and 
 
 ### macOS
 
-Download the macOS zip, extract it, and move `Lumiere.app` to your Applications folder. Currently, only Apple Silicon Macs are supported; an Intel Mac version is not yet available.
+Download the macOS `.dmg`, open it, and drag `Lumiere.app` into the Applications folder. Currently, only Apple Silicon Macs are supported; an Intel Mac version is not yet available.
 
 The first time you open it, macOS may say the developer cannot be verified. In Finder, right-click `Lumiere.app`, select **Open**, and confirm. Alternatively, go to **System Settings** → **Privacy & Security** and select **Open Anyway**.
 

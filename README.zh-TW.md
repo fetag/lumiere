@@ -30,7 +30,7 @@ Lumiere 是一個給 macOS、Linux 和 Windows 跨平台支持的看圖工具。
 
 ### macOS
 
-下載 macOS zip，解壓縮後將 `Lumiere.app` 放到「應用程式」資料夾。目前提供 Apple Silicon 版本，尚未提供 Intel Mac 版本。
+下載 macOS `.dmg`，打開後將 `Lumiere.app` 拖進「應用程式」資料夾。目前提供 Apple Silicon 版本，尚未提供 Intel Mac 版本。
 
 第一次開啟時，macOS 可能提示無法驗證開發者。可以在 Finder 中對 `Lumiere.app` 按右鍵，選擇「開啟」並確認；或到「系統設定」→「隱私權與安全性」，選擇「仍要開啟」。
 

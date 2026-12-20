@@ -81,6 +81,11 @@ video feature 經 `mpv-engine` crate link libmpv；Windows、macOS 使用本地�
   `MPV_LIBRARY_DIR=dist/mpv-link`；runtime dyld 找不到 dylib 時要
   `DYLD_FALLBACK_LIBRARY_PATH=<絕對路徑>/dist/Lumiere-video-test.app/Contents/Frameworks`
   （**相対路徑無效**，dyld 是相對於 binary 解析）。0.1.9 全 103 個測試通過。
+- `[2026-12-20]` `bundle.sh` 的 release 產物是 `lumiere-v<version>-macos-<arch>.dmg`
+  （拖曳安裝磁碟映像，系統內建 `hdiutil` 建立，零額外依賴；staging 目錄與輸出檔分離，
+  否則映像會把自己包進去）。macOS 27+ 已將 `hdiutil` 標記 deprecated（官方建議
+  `diskutil image`），實測 `create`/`verify` 仍正常、僅 `attach`/`detach` 會印警告，
+  不影響建置。
 - `third-party/iina-1.5.0/` 只有授權檔（LICENSE/Credits/versions.env），**不是**
   Frameworks 來源，別搞錯。
 
