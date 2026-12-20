@@ -105,6 +105,7 @@ x11-dl = "2.21"
 rfd = { version = "0.15", default-features = false }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Registry",

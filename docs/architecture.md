@@ -83,8 +83,10 @@ standing feedback. A failed run can be retried on just the failed items.
 Window size/position, browsing preferences, pinned and recent folders live in
 `core::state::State`. The codec is defensive (clamped sizes, escaped values,
 unknown keys ignored) because the file is user-editable; `desktop::state`
-adds the load/save and atomic rename. The app marks `state_dirty` when a
-preference changes and persists on the way out or after idle frames.
+adds the load/save and atomic rename. The state is written once, when the
+window closes (`App::on_exit` via `session_state`), so a crash resets to the
+last clean exit. Window geometry is tracked per frame but frozen during full
+screen and maximize, so a show's rectangle never clobbers the normal one.
 
 ## Platform services and test builds
 

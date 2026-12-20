@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The macOS release asset is now a `.dmg` disk image with a
   drag-to-Applications layout instead of a `.zip` archive; first-launch
   Gatekeeper behaviour is unchanged (the app remains ad-hoc signed).
+- Session state (window geometry, browsing preferences, pinned and recent
+  folders) is written once when the window closes instead of after every
+  change; a crash resets to the last clean exit.
+
+### Fixed
+
+- **Windows**: the window no longer opens on a monitor that has been
+  unplugged — the remembered position is checked against the current
+  displays before it is restored, the geometry test macOS already had.
+- Window positions snapped to a screen edge (`x` = 0) are stored again,
+  and full screen or maximize no longer overwrite the stored window
+  geometry.
 
 ## [0.1.10] - 2026-12-20
 

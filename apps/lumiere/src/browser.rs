@@ -881,7 +881,6 @@ fn thumbnail(
             if row(ui, "Get Info") {
                 app.selected = index;
                 app.show_inspector = true;
-                app.state_dirty = true;
                 ui.close();
             }
             ui.separator();

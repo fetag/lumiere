@@ -87,52 +87,34 @@ impl App {
                 self.restore_pos = None;
             }
         }
-        let viewport_size = ctx.input(|i| {
-            i.viewport()
-                .inner_rect
-                .map(|rect| rect.size())
-                .unwrap_or_default()
-        });
-        let viewport_pos = ctx.input(|i| {
-            i.viewport()
-                .outer_rect
-                .map(|rect| rect.min)
-                .unwrap_or_default()
-        });
-        if viewport_size.x > 0.0 && (viewport_size - self.last_size).length() > 2.0 {
-            self.last_size = viewport_size;
-            self.state_dirty = true;
-        }
-        if viewport_pos.x != 0.0 && (viewport_pos - self.last_pos).length() > 2.0 {
-            self.last_pos = viewport_pos;
-            self.state_dirty = true;
-        }
-        if self.state_dirty && !cfg!(test) {
-            self.state_dirty = false;
-            let state = crate::state::State {
-                last_dir: Some(self.dir.clone()),
-                width: viewport_size.x,
-                height: viewport_size.y,
-                x: viewport_pos.x,
-                y: viewport_pos.y,
-                thumb_size: self.thumb_size,
-                sort: sort_key_name(self.sort).to_owned(),
-                sort_reverse: self.sort_reverse,
-                filter: self.filter.clone(),
-                show_folders: i32::from(self.show_folders),
-                show_sidebar: i32::from(self.show_sidebar),
-                show_inspector: i32::from(self.show_inspector),
-                show_toolbar: i32::from(self.show_toolbar),
-                show_status: i32::from(self.show_status),
-                canvas_dark: i32::from(self.canvas_dark),
-                slideshow_fullscreen: i32::from(self.slideshow_fullscreen),
-                slideshow_delay: self.slideshow_delay,
-                sidebar_dirs: self.sidebar_dirs.clone(),
-                recent_dirs: self.recent_dirs.clone(),
-            };
-            if let Err(error) = crate::state::save(&state) {
-                log::warn!("could not save session: {error}");
-                self.notify("Couldn't save window and browsing preferences");
+        // Track the window geometry for the one session save at close
+        // (`App::on_exit` → `session_state`). Full screen and maximize are
+        // frozen out: their rectangles must not clobber the normal geometry
+        // stored before them. `self.fullscreen` only covers Lumiere's own
+        // toggle, so the viewport's flags decide as well — they catch the
+        // macOS green button and the window manager's maximize. Nothing is
+        // written per frame; the save happens once, at close.
+        let frozen = self.fullscreen
+            || ctx.input(|i| {
+                let viewport = i.viewport();
+                viewport.fullscreen.unwrap_or(false) || viewport.maximized.unwrap_or(false)
+            });
+        if !frozen {
+            let viewport_size = ctx.input(|i| {
+                i.viewport()
+                    .inner_rect
+                    .map(|rect| rect.size())
+                    .unwrap_or_default()
+            });
+            let viewport_pos = ctx.input(|i| i.viewport().outer_rect.map(|rect| rect.min));
+            if viewport_size.x > 0.0 {
+                self.last_size = viewport_size;
+            }
+            // A real position is recorded even at (0, 0): snapping a window
+            // to a screen edge is a legitimate spot. Only a missing
+            // rectangle (minimize) keeps the previous value.
+            if let Some(pos) = viewport_pos {
+                self.last_pos = Some(pos);
             }
         }
         // AppKit offers key equivalents to the menu bar before the window ever

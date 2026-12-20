@@ -528,7 +528,6 @@ impl App {
             }
             if commit {
                 self.filter = self.filter_edit.clone();
-                self.state_dirty = true;
                 rescan = true;
             }
             if close {

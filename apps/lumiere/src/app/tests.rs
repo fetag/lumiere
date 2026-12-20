@@ -1404,7 +1404,10 @@ fn context_menu_pins_a_folder_to_the_sidebar() {
     settle(&ctx, &mut app, &mut time);
     assert!(click_label(&ctx, &mut app, "Add to Sidebar", &mut time));
     assert!(app.sidebar_dirs.contains(&nested));
-    assert!(app.state_dirty, "the pin must survive a restart");
+    assert!(
+        session_state(&app).sidebar_dirs.contains(&nested),
+        "the pin must survive a restart"
+    );
 
     // The pinned row offers the unpin from its own right-click menu.
     // (This must happen before `nested` is visited: a visit also lands
@@ -2987,6 +2990,58 @@ fn saved_preferences_are_restored() {
     assert!(!app.slideshow_fullscreen);
 
     std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The session save maps the current UI onto every stored field, and a
+/// position snapped to a screen edge (`x` of 0 with a real `y`) is
+/// captured instead of being mistaken for "never stored".
+#[test]
+fn session_state_captures_the_window_and_preferences() {
+    let dir = fixture_dir("session");
+    let ctx = egui::Context::default();
+    let mut app = App::build(&ctx, Some(dir.clone()));
+
+    app.last_size = egui::vec2(900.0, 620.0);
+    app.last_pos = Some(egui::pos2(0.0, 480.0));
+    app.thumb_size = 176;
+    app.sort = SortKey::Size;
+    app.sort_reverse = true;
+    app.filter = "*.png".to_owned();
+    app.show_folders = false;
+    app.show_sidebar = false;
+    app.show_inspector = false;
+    app.show_toolbar = false;
+    app.show_status = true;
+    app.canvas_dark = true;
+    app.slideshow_fullscreen = false;
+    app.slideshow_delay = 4.5;
+    app.sidebar_dirs.push(dir.join("pinned"));
+    app.recent_dirs.push(dir.clone());
+
+    let state = session_state(&app);
+
+    assert_eq!(state.last_dir, Some(dir.clone()));
+    assert_eq!(state.width, 900.0);
+    assert_eq!(state.height, 620.0);
+    // An x of 0 with a real y is a snapped window, not "never stored".
+    assert_eq!(state.x, 0.0);
+    assert_eq!(state.y, 480.0);
+    assert_eq!(state.thumb_size, 176);
+    assert_eq!(state.sort, "size");
+    assert!(state.sort_reverse);
+    assert_eq!(state.filter, "*.png");
+    assert_eq!(state.show_folders, 0);
+    assert_eq!(state.show_sidebar, 0);
+    assert_eq!(state.show_inspector, 0);
+    assert_eq!(state.show_toolbar, 0);
+    assert_eq!(state.show_status, 1);
+    assert_eq!(state.canvas_dark, 1);
+    assert_eq!(state.slideshow_fullscreen, 0);
+    assert_eq!(state.slideshow_delay, 4.5);
+    assert_eq!(state.sidebar_dirs, vec![dir.join("pinned")]);
+    assert_eq!(state.recent_dirs, vec![dir.clone()]);
+
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

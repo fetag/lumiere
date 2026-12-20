@@ -232,22 +232,10 @@ impl App {
             Action::SortByType => self.sort = SortKey::Type,
             Action::ToggleReverse => self.sort_reverse = !self.sort_reverse,
             Action::ToggleFolders => self.show_folders = !self.show_folders,
-            Action::ToggleSidebar => {
-                self.show_sidebar = !self.show_sidebar;
-                self.state_dirty = true;
-            }
-            Action::ToggleInspector => {
-                self.show_inspector = !self.show_inspector;
-                self.state_dirty = true;
-            }
-            Action::ToggleToolbar => {
-                self.show_toolbar = !self.show_toolbar;
-                self.state_dirty = true;
-            }
-            Action::ToggleStatus => {
-                self.show_status = !self.show_status;
-                self.state_dirty = true;
-            }
+            Action::ToggleSidebar => self.show_sidebar = !self.show_sidebar,
+            Action::ToggleInspector => self.show_inspector = !self.show_inspector,
+            Action::ToggleToolbar => self.show_toolbar = !self.show_toolbar,
+            Action::ToggleStatus => self.show_status = !self.show_status,
             Action::Settings => self.settings_open = true,
             Action::About => self.about_open = true,
         }
@@ -261,20 +249,6 @@ impl App {
                 | Action::ToggleFolders
         ) {
             self.rescan();
-        }
-        if matches!(
-            action,
-            Action::ThumbSmall
-                | Action::ThumbMedium
-                | Action::ThumbLarge
-                | Action::SortByName
-                | Action::SortByDate
-                | Action::SortBySize
-                | Action::SortByType
-                | Action::ToggleReverse
-                | Action::ToggleFolders
-        ) {
-            self.state_dirty = true;
         }
     }
 

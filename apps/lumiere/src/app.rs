@@ -180,9 +180,15 @@ pub struct App {
     pub rename_target: Option<PathBuf>,
     pub rename_text: String,
     pub transfer: Option<Transfer>,
-    pub state_dirty: bool,
+    /// Last observed normal window geometry (full screen and maximize are
+    /// frozen out), tracked per frame so the one session save at close has
+    /// a rectangle to write. `last_size` stays zero until one is seen;
+    /// `last_pos` stays `None` until a real position is seen — an `x` of 0
+    /// is a legitimate position (snapping to a screen edge) and is
+    /// recorded, while a minimize (no rectangle at all) keeps the last
+    /// good one.
     pub last_size: Vec2,
-    pub last_pos: egui::Pos2,
+    pub last_pos: Option<egui::Pos2>,
     pub restore_pos: Option<egui::Pos2>,
     pub restore_frames: u32,
     /// The floating feedback card, when one is on screen.
@@ -457,9 +463,8 @@ impl App {
             rename_target: None,
             rename_text: String::new(),
             transfer: None,
-            state_dirty: false,
             last_size: Vec2::ZERO,
-            last_pos: egui::Pos2::default(),
+            last_pos: None,
             restore_pos,
             restore_frames: 0,
             notice: None,
@@ -670,7 +675,6 @@ impl App {
         self.dir = dir;
         self.selected = 0;
         self.mode = Mode::Browser;
-        self.state_dirty = true;
         self.rescan();
         // The sidebar's Recents: most recent first, no duplicates, capped.
         self.recent_dirs.retain(|p| p != &self.dir);
@@ -723,7 +727,6 @@ impl App {
     pub fn sidebar_add(&mut self, path: PathBuf) {
         if path.is_dir() && !self.sidebar_dirs.contains(&path) {
             self.sidebar_dirs.push(path);
-            self.state_dirty = true;
         }
     }
 
@@ -731,7 +734,6 @@ impl App {
     pub fn sidebar_remove(&mut self, path: &Path) {
         if let Some(i) = self.sidebar_dirs.iter().position(|p| p == path) {
             self.sidebar_dirs.remove(i);
-            self.state_dirty = true;
         }
     }
 
@@ -1280,6 +1282,10 @@ impl App {
         };
         // An idle egui window otherwise never samples the beginning of an
         // external drag. Poll before it arrives as well as while it is held.
+        // The cadence must stay fast: a foreign drag delivers no `DroppedFile`
+        // and no pointer event on macOS — this pasteboard watch is the only
+        // detector, and a drag that starts and ends between two samples
+        // would be missed. The idle redraw costs no I/O.
         ctx.request_repaint_after(Duration::from_millis(100));
         if !obs.button_down {
             // Any release — native or egui — ends both our own drag session
@@ -1466,6 +1472,19 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // The one session write. eframe routes every exit path here — the
+        // window's X button, Alt+F4, Cmd+Q and the Quit menu all close the
+        // viewport, which lands in this hook — so the state is saved once
+        // when the window closes instead of on every change. A crash
+        // therefore resets to the last clean exit; for a viewer's session
+        // state that is an acceptable trade for never writing per change.
+        // Tests never call this hook; the guard keeps a future one from
+        // writing the real config file.
+        if !cfg!(test) {
+            if let Err(error) = crate::state::save(&session_state(self)) {
+                log::warn!("could not save session: {error}");
+            }
+        }
         self.loader.shutdown();
     }
 }
@@ -1559,6 +1578,35 @@ fn apply_preferences(app: &mut App, saved: &crate::state::State) {
     }
     app.sidebar_dirs = saved.sidebar_dirs.clone();
     app.recent_dirs = saved.recent_dirs.clone();
+}
+
+/// The session state written at close (see `App::on_exit`): everything the
+/// next launch restores, built from the current UI. The geometry is the last
+/// observed normal window rectangle; full screen never overwrites it.
+fn session_state(app: &App) -> crate::state::State {
+    crate::state::State {
+        last_dir: Some(app.dir.clone()),
+        width: app.last_size.x,
+        height: app.last_size.y,
+        // (0, 0) is the stored "no position" sentinel; a position never
+        // observed maps onto it, exactly like an old state file.
+        x: app.last_pos.map_or(0.0, |pos| pos.x),
+        y: app.last_pos.map_or(0.0, |pos| pos.y),
+        thumb_size: app.thumb_size,
+        sort: sort_key_name(app.sort).to_owned(),
+        sort_reverse: app.sort_reverse,
+        filter: app.filter.clone(),
+        show_folders: i32::from(app.show_folders),
+        show_sidebar: i32::from(app.show_sidebar),
+        show_inspector: i32::from(app.show_inspector),
+        show_toolbar: i32::from(app.show_toolbar),
+        show_status: i32::from(app.show_status),
+        canvas_dark: i32::from(app.canvas_dark),
+        slideshow_fullscreen: i32::from(app.slideshow_fullscreen),
+        slideshow_delay: app.slideshow_delay,
+        sidebar_dirs: app.sidebar_dirs.clone(),
+        recent_dirs: app.recent_dirs.clone(),
+    }
 }
 
 fn shortcut_modifier_count(shortcut: &Shortcut) -> u32 {
