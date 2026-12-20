@@ -151,6 +151,12 @@ pub struct App {
     /// `viewer::SWIPE_DEAD`); the lock releases once the flick's tail has
     /// died out, so the next swipe works immediately.
     pub swipe_decay: u32,
+    /// The clock the swipe pause gap is measured against. Production
+    /// stamps it from the wall clock on every horizontal scroll event
+    /// (see `viewer::view`); the headless suite advances it by hand so
+    /// real time stretching between frames cannot reset a gesture.
+    pub swipe_now: Instant,
+    /// The value of [`Self::swipe_now`] at the last scroll event.
     pub swipe_last: Instant,
 
     pub fullscreen: bool,
@@ -388,6 +394,8 @@ impl App {
             .map(|n| n.get())
             .unwrap_or(4)
             .clamp(4, 8);
+        // Both swipe clock fields start from one instant.
+        let gesture_start = Instant::now();
         let mut app = Self {
             mode: Mode::Browser,
             dir: dir.clone(),
@@ -449,7 +457,8 @@ impl App {
             swipe_x: 0.0,
             swipe_against: 0.0,
             swipe_decay: 0,
-            swipe_last: Instant::now(),
+            swipe_now: gesture_start,
+            swipe_last: gesture_start,
             fullscreen: false,
             settings_open: false,
             file_type_bindings: None,

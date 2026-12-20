@@ -2085,9 +2085,11 @@ fn horizontal_swipe_browses_when_the_picture_fits() {
     );
     assert_eq!(app.swipe_x, -120.0, "the lock flips with the page");
 
-    // After the input went quiet (the 150 ms gap elapsed), a huge fresh
-    // swipe still pages exactly once.
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    // The injected clock is advanced past the 150 ms gap instead of
+    // sleeping real time: the pause ends the gesture deterministically
+    // even on a loaded machine, and the huge fresh swipe still pages
+    // exactly once.
+    app.swipe_now += std::time::Duration::from_millis(250);
     scroll_frame(&ctx, &mut app, &mut time, egui::vec2(500.0, 0.0));
     assert_eq!(app.selected, after_next);
     assert_eq!(app.swipe_x, 120.0);

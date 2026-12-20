@@ -241,7 +241,15 @@ pub fn view(app: &mut App, ui: &mut Ui) {
             // direction of the scroll.
             app.pan -= scroll;
         } else if scroll.x.abs() > scroll.y.abs() {
-            let now = Instant::now();
+            // The pause gap reads the injected clock, not the wall clock
+            // directly: production stamps it from the wall clock on every
+            // event, while the headless suite advances it by hand — real
+            // time stretching between frames on a loaded machine used to
+            // reset a gesture mid-test.
+            if !cfg!(test) {
+                app.swipe_now = Instant::now();
+            }
+            let now = app.swipe_now;
             if now.duration_since(app.swipe_last) > SWIPE_GAP {
                 // A long pause ends the gesture: the next input starts a
                 // fresh swipe.
