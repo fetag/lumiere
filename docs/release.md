@@ -38,7 +38,9 @@ Build the version being tagged on each machine. The scripts enable `video`:
   Authenticode-signs `lumiere.exe` before zipping (self-signed `FETAG.NET`
   certificate plus a DigiCert timestamp by default; override with
   `LUMIERE_SIGN_CERT` / `LUMIERE_SIGN_TIMESTAMP`) and verifies the signature —
-  see the Windows signing section below.
+  see the Windows signing section below. The same Windows machine can also
+  produce a per-user NSIS installer as an optional second asset — see
+  "Windows per-user installer (NSIS, optional)" below.
 - Ubuntu 22.04: install the libmpv development package and run
   `./bundle-linux.sh`, `./bundle-linux-deb.sh`, and
   `./bundle-linux-appimage.sh`. The portable bundles include their runtime
@@ -47,6 +49,61 @@ Build the version being tagged on each machine. The scripts enable `video`:
 Verify the assets and their checksums, then tag the committed source and upload
 all assets and `SHA256SUMS.txt` to the GitHub release. Confirm the tag matches
 both the workspace and application versions before publishing.
+
+### Windows per-user installer (NSIS, optional)
+
+An optional second Windows asset is a per-user NSIS installer that installs
+into `%LOCALAPPDATA%\Programs\Lumiere` with **no admin rights** (no UAC
+prompt). It complements the portable `.zip` rather than replacing it. The
+script is `lumiere_installer.nsi` at the repo root; its wizard/installer icon
+is `assets/lumiere.ico`.
+
+The installer **packages the signed portable bundle** rather than rebuilding
+the executable, so run `bundle-windows.ps1` first — the same step that
+produces the portable `.zip`. That script builds `lumiere.exe`,
+Authenticode-signs it, stages the full file set into
+`dist\lumiere-v<version>-windows-x86_64\`, and (it keeps the staging
+directory) zips and leaves them in place. `makensis` then packages that
+staging directory, so the installer ships exactly the `.zip`'s contents with
+the signed executable:
+
+1. Portable bundle (produces the `.zip` and the signed staging directory):
+   set `MPV_LIBRARY_DIR` (see `release-env.md` for the build machine's path),
+   then run `./bundle-windows.ps1`.
+2. Installer — run `makensis` (NSIS) from the repo root with one
+   compile-time define:
+
+   ```
+   makensis /DAPP_VERSION=<version> lumiere_installer.nsi
+   ```
+
+   - `APP_VERSION` — the semver in the root `Cargo.toml`
+     `[workspace.package]` `version`. It must be read the **same way
+     `bundle-windows.ps1` reads it** (`cargo metadata`), so the staging
+     directory name it produces (`lumiere-v<version>-windows-x86_64`) matches
+     what the `.nsi` packages; the output is
+     `dist\lumiere-v<version>-windows-x86_64.exe`. A mismatched version
+     makes `makensis` fail to find the staging directory.
+
+`makensis` may not be on `PATH` even when NSIS is installed (the default
+install location is `C:\Program Files (x86)\NSIS`); call it by full path or
+add NSIS to `PATH`.
+
+The script is machine-neutral: it hardcodes no build-machine path, host name,
+or credential — the only environment-specific input is `APP_VERSION`, passed
+as a `/D` define on the command line, and every packaged file comes from the
+repo-relative staging directory. Do not commit machine-local paths into the
+tracked `.nsi`.
+
+> **Executable signing.** The installer packages the staging directory's
+> Authenticode-signed `lumiere.exe`, so the installed executable carries the
+> same signature as the portable `.zip` (self-signed `FETAG.NET` + DigiCert
+> timestamp; see the signing section). The self-signed root is not in end
+> users' trust stores, so SmartScreen still shows the "unknown publisher"
+> prompt — but the signature is present and verifiable, matching the `.zip`.
+> If `bundle-windows.ps1` ran without a certificate or `signtool`, its staged
+> exe is left unsigned (the script warns loudly) and the installer would be
+> unsigned too; do not ship that.
 
 ### Manual `gh` publish notes (2026-12-02, v0.1.9)
 
@@ -93,9 +150,11 @@ Once the native video dependencies are configured on all runners, the manual
 | `lumiere-v<version>-linux-x86_64.deb` | system package: `/opt/lumiere` + a `/usr/bin` symlink, desktop launcher and hicolor icons; install with `dpkg -i` or `apt install` | x86_64 Linux (Debian family) |
 | `lumiere-v<version>-linux-x86_64.AppImage` | portable executable: run directly, no install; requires system graphics libraries and FUSE (or extract-and-run) | x86_64 Linux only |
 | `lumiere-v<version>-windows-x86_64.zip` | portable directory: executable (window icon compiled in, Authenticode-signed) + `AppIcon.png` for the in-window About panel | x86_64 Windows only |
+| `lumiere-v<version>-windows-x86_64.exe` | per-user NSIS installer (no admin rights): packages the signed portable bundle's staging — `lumiere.exe` (Authenticode-signed), `AppIcon.png`, licenses, `mpv-windows\` and `libmpv-2.dll` — into `%LOCALAPPDATA%\Programs\Lumiere`; desktop/Start-menu shortcuts + an HKCU uninstall entry; `%APPDATA%\Lumiere` settings survive uninstall | x86_64 Windows only |
 
 Every asset shares the prefix `lumiere-v<version>-<os>-<arch>`; only the
-suffix is platform-specific (`.zip`, `.dmg`, `.tar.gz`, `.deb`, `.AppImage`). The
+suffix is platform-specific (the Windows `.zip` and its optional `.exe`
+NSIS installer, `.dmg`, `.tar.gz`, `.deb`, `.AppImage`). The
 `.deb` and AppImage keep that shared filename even though a native apt
 repository would name the package `lumiere_<version>_<dpkg-arch>.deb` — dpkg
 reads the metadata inside, not the filename. Keep the shared prefix if a new

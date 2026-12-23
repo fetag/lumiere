@@ -171,9 +171,13 @@ No installation is required: extract the archive and run the executable.
     Set-Content -Path (Join-Path $Stage "README.txt") -Value $Readme -Encoding ASCII
 
     Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Archive -Force
-    Remove-Item $Stage -Recurse -Force
-
-    Write-Host "built $Archive"
+    # Keep the staging directory instead of deleting it: the NSIS installer
+    # (lumiere_installer.nsi) packages this signed bundle from
+    # dist\lumiere-v<ver>-windows-<arch>\, so the Authenticode-signed exe and
+    # the full parity file set must persist. dist/ is gitignored, so leaving
+    # the folder here is harmless, and a re-run of this script clears the stale
+    # staging dir first (see the Test-Path guard near the top).
+    Write-Host "built $Archive (staging kept at $Stage for the NSIS installer)"
 }
 finally {
     Pop-Location
