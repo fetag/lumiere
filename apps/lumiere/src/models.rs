@@ -16,7 +16,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ColorImage, Context, TextureHandle, TextureOptions, Ui, Vec2};
-use glam::Vec3;
+use glam::{Mat3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 use wgpu::{Backends, PollType};
 
@@ -371,6 +371,40 @@ fn check_compression_extensions(document: &gltf::Document) -> Result<(), String>
     Ok(())
 }
 
+/// 沿 scene graph 走訪，收集 (mesh, world transform) 配對。world transform
+/// 是路徑上各層節點 local transform 的累乘；同一 mesh 被多個節點引用
+/// （instancing）時會各收集一次。無 default scene 時呼叫端退回 identity。
+fn collect_scene_meshes<'a>(
+    scene: &gltf::Scene<'a>,
+    parent: Mat4,
+    out: &mut Vec<(gltf::Mesh<'a>, Mat4)>,
+) {
+    for node in scene.nodes() {
+        collect_node_meshes(node, parent, out);
+    }
+}
+
+fn collect_node_meshes<'a>(
+    node: gltf::Node<'a>,
+    parent: Mat4,
+    out: &mut Vec<(gltf::Mesh<'a>, Mat4)>,
+) {
+    // gltf 的 Transform::matrix() 回傳 column-major 的 [[f32;4];4]（外層索引=欄），
+    // 正好對應 glam from_cols_array 的依欄讀取順序。
+    let m = node.transform().matrix();
+    let local = Mat4::from_cols_array(&[
+        m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1],
+        m[2][2], m[2][3], m[3][0], m[3][1], m[3][2], m[3][3],
+    ]);
+    let world = parent * local;
+    if let Some(mesh) = node.mesh() {
+        out.push((mesh, world));
+    }
+    for child in node.children() {
+        collect_node_meshes(child, world, out);
+    }
+}
+
 /// 解析 .glb bytes → GPU-ready primitives + 邊界球資訊。
 ///
 /// 與 GPU / thread 無關，可 headless 測試。回傳 `(primitives, center,
@@ -389,7 +423,23 @@ fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize), Stri
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
 
-    'meshes: for mesh in document.meshes() {
+    // 沿 scene graph 走，收集 (mesh, world transform)。glTF 的節點可以帶
+    // rotation/scale，直接讀 accessor 的原始座標會忽略節點變換，讓 Z-up 或
+    // 有節點旋轉的模型「躺著」顯示。無 default scene 時退回舊行為：所有
+    // mesh 以 identity 繪製。
+    let mut instances: Vec<(gltf::Mesh, Mat4)> = Vec::new();
+    match document.default_scene() {
+        Some(scene) => collect_scene_meshes(&scene, Mat4::IDENTITY, &mut instances),
+        None => {
+            for mesh in document.meshes() {
+                instances.push((mesh, Mat4::IDENTITY));
+            }
+        }
+    }
+
+    'meshes: for (mesh, world) in &instances {
+        // 法線矩陣 = world 左上 3x3 的 inverse-transpose（非等比縮放下仍正確）。
+        let normal_mat = Mat3::from_mat4(*world).inverse().transpose();
         for primitive in mesh.primitives() {
             if primitive.mode() != gltf::mesh::Mode::Triangles {
                 continue;
@@ -430,14 +480,6 @@ fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize), Stri
                 None => vec![[0.5, 0.5]; positions.len()],
             };
 
-            // 累加邊界盒（相機 fit 用）。
-            for p in &positions {
-                for k in 0..3 {
-                    min[k] = min[k].min(p[k]);
-                    max[k] = max[k].max(p[k]);
-                }
-            }
-
             // baseColor 貼圖與 PBR 因子。
             let mut albedo: Option<(Vec<u8>, [u32; 2])> = None;
             let material = primitive.material();
@@ -462,12 +504,27 @@ fn parse_glb(bytes: &[u8]) -> Result<(Vec<GpuPrimitive>, Vec3, f32, usize), Stri
             let verts: Vec<Vertex> = positions
                 .iter()
                 .zip(normals.iter().zip(uvs.iter()))
-                .map(|(p, (n, uv))| Vertex {
-                    pos: *p,
-                    normal: *n,
-                    uv: *uv,
+                .map(|(p, (n, uv))| {
+                    let pos = world.transform_point3(Vec3::from(*p));
+                    let mut nrm = normal_mat * Vec3::from(*n);
+                    if nrm.length_squared() > 0.0 {
+                        nrm = nrm.normalize();
+                    }
+                    Vertex {
+                        pos: pos.to_array(),
+                        normal: nrm.to_array(),
+                        uv: *uv,
+                    }
                 })
                 .collect();
+
+            // 累加邊界盒（相機 fit 用）——以變換後的頂點計算。
+            for v in &verts {
+                for k in 0..3 {
+                    min[k] = min[k].min(v.pos[k]);
+                    max[k] = max[k].max(v.pos[k]);
+                }
+            }
             let (index_data, index_format) = match indices {
                 Some(idx) => (idx, wgpu::IndexFormat::Uint32),
                 None => (
@@ -1955,6 +2012,70 @@ mod tests {
                 "expected a clear meshopt-unsupported error, got: {e}"
             ),
         }
+    }
+
+    /// 建一個最小 GLB：一個三角形（3 頂點）平躺在 XZ 平面，節點帶
+    /// −90° 繞 X 軸旋轉（quaternion [x,y,z,w] = [−√2/2, 0, 0, √2/2]）。
+    /// 變換前頂點 (0,0,0)、(1,0,0)、(0,0,1)；經 R_x(−90°)（(x,y,z)→(x,z,−y)）後
+    /// 變為 (0,0,0)、(1,0,0)、(0,1,0)——原本在 +Z 的點立起至 +Y。
+    /// 回歸測試：節點變換不得被忽略（否則模型「躺著」）。
+    fn node_rotation_glb() -> Vec<u8> {
+        // BIN：3 頂點 × VEC3 f32 = 36 bytes（已 4-byte 對齊）。
+        let verts: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut bin = Vec::with_capacity(36);
+        for v in verts {
+            for c in v {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        // accessor min/max 描述原始（變換前）資料；節點變換在算繪時才套用。
+        let json = r#"{
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0, "rotation": [-0.7071067811865476, 0.0, 0.0, 0.7071067811865476]}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": 4}]}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0, 0.0, 0.0], "max": [1.0, 0.0, 1.0]}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+            "buffers": [{"byteLength": 36}]
+        }"#;
+        // JSON chunk 補到 4-byte 邊界（空格填滿）。
+        let mut json_bytes = json.as_bytes().to_vec();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes()); // "glTF"
+        glb.extend_from_slice(&2u32.to_le_bytes()); // version
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        // JSON chunk。
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // "JSON"
+        glb.extend_from_slice(&json_bytes);
+        // BIN chunk。
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // "BIN\0"
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn parse_glb_applies_node_rotation() {
+        let glb = node_rotation_glb();
+        let (gpus, _center, _radius, _n) = parse_glb(&glb).expect("valid glb");
+        assert_eq!(gpus.len(), 1);
+        let max_y = gpus[0]
+            .verts
+            .iter()
+            .map(|v| v.pos[1])
+            .fold(f32::MIN, |a, b| a.max(b));
+        // −90°X 把 +Z 的點立起至 +Y。若節點變換被忽略，所有頂點 y=0（max_y=0，
+        // 模型「躺著」）；有套用時 (0,0,1)→(0,1,0)，max_y=1。
+        assert!(
+            (max_y - 1.0).abs() < 1e-4,
+            "node rotation not applied: max_y={max_y}, expected ~1.0"
+        );
     }
 
     /// 完整 GPU 路徑：parse → Scene::build → 單 pass 多-primitive render →
