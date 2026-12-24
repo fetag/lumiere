@@ -1760,7 +1760,7 @@ fn keyboard_navigation_moves_the_selection() {
         repeat: false,
     });
     let _ = ctx.run(input, |ctx| app.draw(ctx));
-    assert_eq!(app.selected, app.image_indices()[1]);
+    { let idx = app.image_indices().to_vec(); assert_eq!(app.selected, idx[1]); }
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2040,7 +2040,7 @@ fn horizontal_swipe_browses_when_the_picture_fits() {
     wait_for_full_image(&ctx, &mut app, &mut time);
     assert!(app.fit, "the viewer opens fitted");
 
-    let images = app.image_indices();
+    let images = app.image_indices().to_vec();
     let first = app.selected;
     let pos = images.iter().position(|&i| i == first).unwrap();
     let next = images[(pos + 1) % images.len()];
@@ -2248,7 +2248,7 @@ fn trash_confirm_covers_the_whole_selection() {
     let dir = fixture_dir("trashmulti");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    let images = app.image_indices();
+    let images = app.image_indices().to_vec();
     assert!(images.len() >= 2, "fixture has several images");
     let (first, last) = (images[0], *images.last().unwrap());
     app.selected = last;
@@ -2331,7 +2331,7 @@ fn trashing_a_viewed_image_fits_the_replacement() {
     let dir = fixture_dir("trash_viewer_fit");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
     let deleted = app.current_image_path().expect("image to remove");
     app.mode = Mode::Viewer;
     app.fit = false;
@@ -2361,7 +2361,7 @@ fn trashing_in_the_browser_selects_the_next_image() {
     let dir = fixture_dir("trash_next");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    let images = app.image_indices();
+    let images = app.image_indices().to_vec();
     assert!(images.len() >= 2, "fixture has several images");
     app.selected = images[0];
     let deleted = app.entries[images[0]].path.clone();
@@ -2387,7 +2387,7 @@ fn refreshing_after_a_new_file_keeps_the_selection() {
     let dir = fixture_dir("refresh_keep");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    let images = app.image_indices();
+    let images = app.image_indices().to_vec();
     let last = *images.last().unwrap();
     app.selected = last;
     let kept = app.entries[last].path.clone();
@@ -2486,7 +2486,7 @@ fn a_second_delete_does_not_wait_for_the_first() {
     let dir = fixture_dir("trash_twice");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    let images = app.image_indices();
+    let images = app.image_indices().to_vec();
     assert!(images.len() >= 3, "fixture has several images");
     app.selected = images[0];
     let first = app.entries[images[0]].path.clone();
@@ -2842,7 +2842,7 @@ fn viewer_prefetches_the_neighbouring_images() {
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
     app.mode = Mode::Viewer;
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
     let current = app.current_image_path().expect("current image");
 
     // While the picture on screen is still loading nothing is queued: the
@@ -2903,7 +2903,7 @@ fn viewer_navigation_purges_stale_decode_work() {
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
     app.mode = Mode::Viewer;
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
 
     // In the viewer, moving to another image must drop the decode work that
     // is still queued for the picture being left (a stale neighbour prefetch
@@ -3107,7 +3107,7 @@ fn preview_panel_lists_exif_fields() {
 
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
 
     // Only the first rows fit in the panel without scrolling.
     let text = painted_once(&ctx, &mut app, "Make");
@@ -3133,7 +3133,7 @@ fn preview_panel_lists_file_metadata() {
     let dir = fixture_dir("info");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
 
     let mut text = String::new();
     for _ in 0..40 {
@@ -3187,7 +3187,7 @@ fn preview_pane_holds_the_width_the_user_set() {
 
     // Selecting an image (long monospace path in the metadata) does not
     // change it.
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
     for _ in 0..4 {
         frame(&mut app, vec![]);
     }
@@ -3230,7 +3230,7 @@ fn preview_pane_holds_the_width_the_user_set() {
     assert_eq!(width_of("previewpane"), Some(380.0));
 
     // The dragged width holds, no matter what is selected.
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
     for _ in 0..4 {
         frame(&mut app, vec![]);
     }
@@ -3251,7 +3251,7 @@ fn get_info_button_toggles_the_preview_pane() {
     let dir = fixture_dir("getinfo");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
 
     // The pane is open by default, so its metadata is painted.
     let text = painted_once(&ctx, &mut app, "Dimensions");
@@ -3517,7 +3517,7 @@ fn preview_metadata_comes_from_the_file_header() {
     let dir = fixture_dir("metahdr");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
 
     let text = painted_once(&ctx, &mut app, "64 x 48");
     assert!(text.contains("Dimensions"), "{text}");
@@ -3589,7 +3589,7 @@ fn copying_a_metadata_row_puts_the_value_on_the_clipboard() {
     let dir = fixture_dir("metacopy");
     let ctx = egui::Context::default();
     let mut app = App::build(&ctx, Some(dir.clone()));
-    app.selected = app.image_indices()[0];
+    app.selected = app.image_indices().to_vec()[0];
     let mut time = 1.0;
 
     // The metadata rows settle once the preview texture lands (the well

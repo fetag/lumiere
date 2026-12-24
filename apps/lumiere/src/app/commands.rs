@@ -455,12 +455,15 @@ impl App {
         }
         if self.slideshow_at.elapsed().as_secs_f32() >= self.slideshow_delay {
             self.slideshow_at = Instant::now();
-            let indices = self.image_indices();
-            let position = indices
-                .iter()
-                .position(|&i| i == self.selected)
-                .unwrap_or(0);
-            if position + 1 >= indices.len() {
+            let selected = self.selected;
+            let (position, count) = {
+                let indices = self.image_indices();
+                (
+                    indices.iter().position(|&i| i == selected).unwrap_or(0),
+                    indices.len(),
+                )
+            };
+            if position + 1 >= count {
                 self.act(Action::StopSlideshow, ctx);
                 self.notify("Slideshow finished");
             } else {

@@ -9,7 +9,8 @@ use std::{error::Error, fmt};
 use image::{ImageDecoder, ImageReader};
 
 use lumiere_core::imaging::{
-    apply_orientation, decode_pcx, decode_with_image, decode_with_image_oriented,
+    apply_orientation, decode_pcx, decode_with_image, decode_with_image_at,
+    decode_with_image_oriented,
 };
 /// Decoding happens before a texture can be downscaled. Keep untrusted images
 /// from making a worker allocate an unbounded RGBA buffer (four workers may
@@ -239,13 +240,12 @@ pub fn decode_at(path: &Path, max_side: u32) -> Result<Decoded, DecodeError> {
         if prefer_imageio {
             return match macos::decode_at(path, max_side) {
                 Ok(img) => Ok(apply_orientation(path, img)),
-                Err(primary) => decode_with_image_oriented(path)
-                    .map(|img| downscale_preserving_original(img, max_side))
+                Err(primary) => decode_with_image_at(path, max_side)
                     .map_err(|fallback| DecodeError::Corrupt(format!("{primary}; {fallback}"))),
             };
         }
-        match decode_with_image_oriented(path) {
-            Ok(img) => Ok(downscale_preserving_original(img, max_side)),
+        match decode_with_image_at(path, max_side) {
+            Ok(img) => Ok(img),
             Err(primary) => macos::decode_at(path, max_side)
                 .map(|img| apply_orientation(path, img))
                 .map_err(|fallback| {
@@ -260,9 +260,7 @@ pub fn decode_at(path: &Path, max_side: u32) -> Result<Decoded, DecodeError> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        decode_with_image_oriented(path)
-            .map(|img| downscale_preserving_original(img, max_side))
-            .map_err(DecodeError::from_message)
+        decode_with_image_at(path, max_side).map_err(DecodeError::from_message)
     }
 }
 

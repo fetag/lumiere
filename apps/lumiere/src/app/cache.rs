@@ -23,12 +23,18 @@ pub struct FullEntry {
 pub struct Caches {
     thumbs: HashMap<(PathBuf, u32), ThumbEntry>,
     thumbs_order: VecDeque<(PathBuf, u32)>,
+    /// Largest cached thumbnail/preview size per path, so the viewer's
+    /// Tier-0 placeholder lookup is O(1) instead of a full scan of every
+    /// cached thumbnail on each loading frame.
+    thumb_best: HashMap<PathBuf, u32>,
     fulls: HashMap<PathBuf, FullEntry>,
     fulls_order: VecDeque<PathBuf>,
     infos: HashMap<PathBuf, Info>,
     thumb_bytes: usize,
     full_bytes: usize,
     pub pending: HashSet<(Kind, PathBuf, u32)>,
+    /// Paths with a `Kind::Full` request in `pending`, for O(1) lookup.
+    pending_fulls: HashSet<PathBuf>,
     /// Full-size decodes that failed: re-requesting them every frame would put
     /// the viewer into the same Loading-flicker loop as the eviction bug.
     failed_fulls: HashSet<PathBuf>,
@@ -69,11 +75,14 @@ impl Caches {
     /// Largest already-cached thumbnail or preview for `path`, used as a 0 ms
     /// Tier-0 placeholder while the viewer's full-size decode is in flight.
     pub fn any_thumb(&self, path: &Path) -> Option<&ThumbEntry> {
-        self.thumbs
-            .iter()
-            .filter(|((p, _), _)| p == path)
-            .max_by_key(|((_, size), _)| *size)
-            .map(|(_, entry)| entry)
+        let size = *self.thumb_best.get(path)?;
+        self.thumbs.get(&(path.to_path_buf(), size))
+    }
+
+    /// Whether a full-size decode for `path` is already queued or in flight,
+    /// so the viewer does not re-scan `pending` every frame.
+    pub fn has_pending_full(&self, path: &Path) -> bool {
+        self.pending_fulls.contains(path)
     }
 
     pub fn has_deferred(&self) -> bool {
@@ -121,6 +130,9 @@ impl Caches {
         for request in dropped {
             self.pending
                 .remove(&(request.kind, request.path.clone(), request.size));
+            if request.kind == Kind::Full {
+                self.pending_fulls.remove(&request.path);
+            }
         }
     }
 
@@ -164,6 +176,9 @@ impl Caches {
             loader.submit_prefetch(kind, path.to_path_buf(), size);
         } else {
             loader.submit(kind, path.to_path_buf(), size);
+        }
+        if kind == Kind::Full {
+            self.pending_fulls.insert(path.to_path_buf());
         }
         self.pending.insert(key);
     }
@@ -218,6 +233,9 @@ impl Caches {
             let request = reply.request;
             self.pending
                 .remove(&(request.kind, request.path.clone(), request.size));
+            if request.kind == Kind::Full {
+                self.pending_fulls.remove(&request.path);
+            }
             let built = match reply.result {
                 Ok(decoded) => {
                     // The logical display dimensions are the *original* image
@@ -259,11 +277,13 @@ impl Caches {
                             .and_then(|n| n.to_str())
                             .unwrap_or("")
                     );
-                    let options = match request.kind {
-                        Kind::Thumb => TextureOptions::LINEAR,
-                        Kind::Preview => TextureOptions::LINEAR,
-                        Kind::Full => TextureOptions::LINEAR,
-                    };
+                    // Request mipmaps so a large texture drawn minified
+                    // (fit-to-window) is filtered smoothly instead of
+                    // aliasing. The egui-wgpu backend ignores
+                    // `mipmap_mode` today; the flag is honoured by
+                    // egui_glow and costs nothing to request.
+                    let options = TextureOptions::LINEAR
+                        .with_mipmap_mode(Some(egui::TextureFilter::Linear));
                     let texture = ctx.load_texture(name, image, options);
                     Some((texture, upload.width, upload.height, width, height))
                 }
@@ -294,6 +314,10 @@ impl Caches {
                         }
                     }
                     self.thumb_bytes += rgba_bytes(tex_w, tex_h);
+                    self.thumb_best
+                        .entry(request.path.clone())
+                        .and_modify(|best| *best = (*best).max(request.size))
+                        .or_insert(request.size);
                     self.thumbs_order.push_back(key.clone());
                     self.thumbs.insert(
                         key,
@@ -348,6 +372,24 @@ impl Caches {
             };
             if let Some(old) = self.thumbs.remove(&key) {
                 self.thumb_bytes -= rgba_bytes(old.width, old.height);
+                // Recompute the best size only when the evicted entry was
+                // the largest one for its path.
+                if self.thumb_best.get(&key.0) == Some(&key.1) {
+                    let best = self
+                        .thumbs
+                        .keys()
+                        .filter(|(p, _)| p == &key.0)
+                        .map(|(_, size)| *size)
+                        .max();
+                    match best {
+                        Some(size) => {
+                            self.thumb_best.insert(key.0.clone(), size);
+                        }
+                        None => {
+                            self.thumb_best.remove(&key.0);
+                        }
+                    }
+                }
             }
         }
         // The displayed picture goes to the back of the LRU *before* eviction:
@@ -373,6 +415,7 @@ impl Caches {
     pub fn clear_thumbs(&mut self) {
         self.thumbs.clear();
         self.thumbs_order.clear();
+        self.thumb_best.clear();
         self.thumb_bytes = 0;
     }
 }

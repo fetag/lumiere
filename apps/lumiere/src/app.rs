@@ -94,6 +94,10 @@ pub struct App {
     /// Last paging direction in the viewer (+1 forward, -1 backward) so
     /// multi-step prefetch anticipates the user's browsing direction.
     nav_dir: isize,
+    /// Cached result of [`Self::image_indices`]; invalidated wherever
+    /// `entries` is replaced or filtered, so per-frame viewer work does
+    /// not re-scan and re-allocate for every frame.
+    image_indices_cache: Option<Vec<usize>>,
     /// Context handle used to wake the UI immediately when background
     /// directory listings complete.
     repaint_ctx: Context,
@@ -414,6 +418,7 @@ impl App {
             loader: Loader::with_wakeup(workers, Some(wakeup.clone())),
             viewer_lod_target: 2560,
             nav_dir: 1,
+            image_indices_cache: None,
             repaint_ctx: ctx.clone(),
             gif_player: crate::animation::GifPlayer::default(),
             #[cfg(feature = "video")]
@@ -550,6 +555,7 @@ impl App {
     pub fn rescan(&mut self) {
         let generation = NEXT_LISTING_GENERATION.fetch_add(1, Ordering::Relaxed);
         self.listing_generation = generation;
+        self.invalidate_image_indices();
         self.entries.clear();
         self.selected = 0;
         self.anchor = 0;
@@ -624,6 +630,7 @@ impl App {
             (path_at(self.selected), multi)
         });
         self.entries = entries;
+        self.invalidate_image_indices();
         if let Some((selected, multi)) = kept {
             let find = |path: &PathBuf| self.entries.iter().position(|e| &e.path == path);
             let found = selected.as_ref().and_then(find);
@@ -746,13 +753,22 @@ impl App {
         }
     }
 
-    pub fn image_indices(&self) -> Vec<usize> {
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.is_image)
-            .map(|(i, _)| i)
-            .collect()
+    pub fn image_indices(&mut self) -> &[usize] {
+        if self.image_indices_cache.is_none() {
+            self.image_indices_cache = Some(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.is_image)
+                    .map(|(i, _)| i)
+                    .collect(),
+            );
+        }
+        self.image_indices_cache.as_deref().unwrap_or(&[])
+    }
+
+    fn invalidate_image_indices(&mut self) {
+        self.image_indices_cache = None;
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -782,38 +798,47 @@ impl App {
         if self.mode != Mode::Viewer {
             return;
         }
-        let indices = self.image_indices();
-        if indices.len() < 2 {
-            return;
-        }
-        // Hold the neighbour decodes until the picture on screen has finished
-        // loading: a prefetch reaching the workers would hold the pixel gate
-        // that the current picture's own full decode is still waiting for. A
-        // settled failure also passes the gate — nothing is queued behind a
-        // failed decode, so the workers are free.
-        let Some(path) = self.current_image_path() else {
-            return;
-        };
-        if self.caches.full(&path).is_none() && !self.caches.full_failed(&path) {
-            return;
-        }
-        let position = indices
-            .iter()
-            .position(|&i| i == self.selected)
-            .unwrap_or(0);
-        let count = indices.len();
-        let dir = if self.nav_dir < 0 { -1isize } else { 1isize };
-        // Direction-aware multi-step prefetch: pull 3 steps ahead in the
-        // user's browsing direction plus 1 step behind so rapid paging hits
-        // GPU cache at 0 ms.
-        let mut neighbours = Vec::with_capacity(4);
-        for delta in [dir, -dir, dir * 2, dir * 3] {
-            let next = ((position as isize + delta).rem_euclid(count as isize)) as usize;
-            let candidate = &self.entries[indices[next]].path;
-            if candidate != &path && !neighbours.contains(candidate) {
-                neighbours.push(candidate.clone());
+        // Snapshot the neighbour paths first: `image_indices` borrows
+        // `self` mutably while the cache is warm, so the borrow must end
+        // before touching `entries`/`caches` again.
+        let neighbours = {
+            // Clone the (small) index list so the mutable cache borrow ends
+            // before `entries`/`caches` are read below.
+            let indices = self.image_indices().to_vec();
+            if indices.len() < 2 {
+                return;
             }
-        }
+            let Some(path) = self.current_image_path() else {
+                return;
+            };
+            // Hold the neighbour decodes until the picture on screen has
+            // finished loading: a prefetch reaching the workers would hold
+            // the pixel gate that the current picture's own full decode is
+            // still waiting for. A settled failure also passes the gate —
+            // nothing is queued behind a failed decode, so the workers are
+            // free.
+            if self.caches.full(&path).is_none() && !self.caches.full_failed(&path) {
+                return;
+            }
+            let position = indices
+                .iter()
+                .position(|&i| i == self.selected)
+                .unwrap_or(0);
+            let count = indices.len();
+            let dir = if self.nav_dir < 0 { -1isize } else { 1isize };
+            // Direction-aware multi-step prefetch: pull 3 steps ahead in
+            // the user's browsing direction plus 1 step behind so rapid
+            // paging hits GPU cache at 0 ms.
+            let mut neighbours: Vec<PathBuf> = Vec::with_capacity(4);
+            for delta in [dir, -dir, dir * 2, dir * 3] {
+                let next = ((position as isize + delta).rem_euclid(count as isize)) as usize;
+                let candidate = &self.entries[indices[next]].path;
+                if candidate != &path && !neighbours.contains(candidate) {
+                    neighbours.push(candidate.clone());
+                }
+            }
+            neighbours
+        };
         let lod = self.viewer_lod_target;
         for neighbour in neighbours {
             if imaging::is_video(&neighbour) || imaging::is_model(&neighbour) {
@@ -832,11 +857,11 @@ impl App {
     }
 
     pub fn step_image(&mut self, delta: isize) -> Option<PathBuf> {
-        let indices = self.image_indices();
+        self.nav_dir = if delta < 0 { -1 } else { 1 };
+        let indices = self.image_indices().to_vec();
         if indices.is_empty() {
             return None;
         }
-        self.nav_dir = if delta < 0 { -1 } else { 1 };
         let position = indices
             .iter()
             .position(|&i| i == self.selected)
@@ -870,7 +895,7 @@ impl App {
     }
 
     pub fn jump_image(&mut self, first: bool) {
-        let indices = self.image_indices();
+        let indices = self.image_indices().to_vec();
         if indices.is_empty() {
             return;
         }
@@ -1111,6 +1136,7 @@ impl App {
         let next = self.image_after_trash(&paths);
         self.trashing.extend(paths.iter().cloned());
         self.entries.retain(|e| !paths.contains(&e.path));
+        self.invalidate_image_indices();
         self.multi.clear();
         let landed = next.and_then(|path| self.entries.iter().position(|e| e.path == path));
         match landed {

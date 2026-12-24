@@ -196,11 +196,7 @@ pub fn view(app: &mut App, ui: &mut Ui) {
             } else {
                 0
             };
-            let pending = app
-                .caches
-                .pending
-                .iter()
-                .any(|(kind, pending_path, _)| *kind == Kind::Full && pending_path == &path);
+            let pending = app.caches.has_pending_full(&path);
             if target > texture_side.saturating_add(1) && !pending {
                 app.caches.request(&app.loader, Kind::Full, &path, target);
             }

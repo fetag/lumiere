@@ -141,11 +141,9 @@ pub fn decode_with_image(path: &Path) -> Result<Decoded, String> {
     Ok(Decoded::from_dynamic(img))
 }
 
-/// Read the file once and decode pixels + apply EXIF orientation from the
-/// same in-memory buffer, avoiding repeated `open()` / header sniff syscalls.
-pub fn decode_with_image_oriented(path: &Path) -> Result<Decoded, String> {
-    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
-    let mut reader = ImageReader::new(Cursor::new(&bytes))
+/// Decode from an in-memory buffer without EXIF orientation applied.
+fn decode_from_bytes(bytes: &[u8]) -> Result<Decoded, String> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("format failed: {e}"))?;
     let mut limits = image::Limits::default();
@@ -155,11 +153,137 @@ pub fn decode_with_image_oriented(path: &Path) -> Result<Decoded, String> {
     let (width, height) = decoder.dimensions();
     check_decode_dimensions(width, height).map_err(|error| format!("resource limit: {error}"))?;
     let img = image::DynamicImage::from_decoder(decoder).map_err(decode_error)?;
-    let decoded = Decoded::from_dynamic(img);
+    Ok(Decoded::from_dynamic(img))
+}
+
+/// Downscale to fit `max_side` on the longest side, never upscaling, and
+/// record the pre-downscale dimensions in `original_size` so callers can
+/// still report the true size. A no-op when already within the cap.
+pub fn downscale_to(mut img: Decoded, max_side: u32) -> Decoded {
+    if max_side == 0 || img.width.max(img.height) <= max_side {
+        return img;
+    }
+    if img.original_size.is_none() {
+        img.original_size = Some((img.width, img.height));
+    }
+    img.scaled(max_side, max_side)
+}
+
+/// Decode a JPEG at (or near) `max_side` using the decoder's own 1/2, 1/4
+/// and 1/8 scale factors, so a 48 MP photo never materialises a full-size
+/// RGBA buffer just to be thrown away by a later resize. Returns `None`
+/// for formats/colour spaces the scaled path cannot serve (CMYK, 16-bit
+/// grey), letting the caller fall back to the generic decoder.
+fn decode_jpeg_at(bytes: &[u8], max_side: u32) -> Option<Result<Decoded, String>> {
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    if let Err(error) = check_decode_dimensions(width, height) {
+        return Some(Err(format!("resource limit: {error}")));
+    }
+    if width.max(height) <= max_side {
+        // Already small enough: decode at full scale and skip the rescale.
+        decoder.scale(info.width, info.height).ok()?;
+    } else {
+        decoder
+            .scale(max_side.min(u16::MAX as u32) as u16, max_side.min(u16::MAX as u32) as u16)
+            .ok()?;
+    }
+    let pixels = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let (w, h) = (u32::from(info.width), u32::from(info.height));
+    let mut decoded = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => {
+            if pixels.len() != w as usize * h as usize * 3 {
+                return None;
+            }
+            let mut rgba = Vec::with_capacity(pixels.len() / 3 * 4);
+            for px in pixels.chunks_exact(3) {
+                rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            Decoded {
+                width: w,
+                height: h,
+                rgba,
+                premultiplied: true,
+                original_size: ((w, h) != (width, height)).then_some((width, height)),
+            }
+        }
+        jpeg_decoder::PixelFormat::L8 => {
+            if pixels.len() != w as usize * h as usize {
+                return None;
+            }
+            let mut rgba = Vec::with_capacity(pixels.len() * 4);
+            for &grey in &pixels {
+                rgba.extend_from_slice(&[grey, grey, grey, 255]);
+            }
+            Decoded {
+                width: w,
+                height: h,
+                rgba,
+                premultiplied: true,
+                original_size: ((w, h) != (width, height)).then_some((width, height)),
+            }
+        }
+        jpeg_decoder::PixelFormat::L16 | jpeg_decoder::PixelFormat::CMYK32 => return None,
+    };
+    // `scale` may still overshoot `max_side` (it keeps at least one axis at
+    // or above the request); trim the remainder on the small buffer.
+    decoded = downscale_to(decoded, max_side);
+    Some(Ok(orient_preserving_original(
+        decoded,
+        read_orientation_from_bytes(bytes).unwrap_or(1),
+    )))
+}
+
+/// Read the file once and decode pixels + apply EXIF orientation from the
+/// same in-memory buffer, avoiding repeated `open()` / header sniff syscalls.
+pub fn decode_with_image_oriented(path: &Path) -> Result<Decoded, String> {
+    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
+    let decoded = decode_from_bytes(&bytes)?;
     Ok(apply_orientation_value(
         read_orientation_from_bytes(&bytes).unwrap_or(1),
         decoded,
     ))
+}
+
+/// Like [`decode_with_image_oriented`], but capped at `max_side` on the
+/// longest side (`0` = no cap). JPEGs use scaled decoding; every other
+/// format decodes once, downscales, and only then bakes in EXIF
+/// orientation, so the pixel rotation runs on the small buffer instead of
+/// the full-resolution one.
+pub fn decode_with_image_at(path: &Path, max_side: u32) -> Result<Decoded, String> {
+    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
+    if max_side > 0 {
+        if let Some(result) = decode_jpeg_at(&bytes, max_side) {
+            return result;
+        }
+    }
+    let decoded = decode_from_bytes(&bytes)?;
+    let decoded = downscale_to(decoded, max_side);
+    Ok(orient_preserving_original(
+        decoded,
+        read_orientation_from_bytes(&bytes).unwrap_or(1),
+    ))
+}
+
+/// Apply EXIF orientation even when `original_size` was set by our own
+/// downscale (unlike an ImageIO reduced representation, which is already
+/// oriented and must not be rotated twice).
+fn orient_preserving_original(mut img: Decoded, orientation: u32) -> Decoded {
+    let original_size = img.original_size.take();
+    let oriented = apply_orientation_value(orientation, img);
+    if oriented.original_size.is_none() {
+        return Decoded {
+            original_size,
+            ..oriented
+        };
+    }
+    oriented
 }
 
 fn decode_error(error: image::ImageError) -> String {
@@ -453,6 +577,36 @@ mod tests {
             r3 > b3 && r3 > g3,
             "last pixel should be reddish after the flip"
         );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn jpeg_at_scales_down_and_bakes_orientation() {
+        let path = test_path("orient6-at.jpg");
+        write_orientation_jpeg(
+            &path,
+            &image::RgbImage::from_pixel(8, 4, image::Rgb([9, 99, 199])),
+            6,
+        );
+        let decoded = decode_with_image_at(&path, 2).expect("scaled decode");
+        // Orientation 6 swaps the axes, so a capped 8x4 decodes to 1x2,
+        // and the original size is still reported.
+        assert_eq!((decoded.width, decoded.height), (1, 2));
+        assert_eq!(decoded.original_size, Some((8, 4)));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn png_at_downscales_then_orients() {
+        let path = test_path("orient6-at.png");
+        let mut img = image::RgbaImage::new(4, 2);
+        for px in img.iter_mut() {
+            *px = 128;
+        }
+        img.save(&path).expect("write png");
+        let decoded = decode_with_image_at(&path, 2).expect("scaled decode");
+        assert_eq!((decoded.width, decoded.height), (2, 1));
+        assert_eq!(decoded.original_size, Some((4, 2)));
         let _ = fs::remove_file(&path);
     }
 

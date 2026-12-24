@@ -72,18 +72,28 @@ impl DecodeBudget {
         }
     }
 
-    fn acquire(&self, bytes: usize) -> BudgetGuard<'_> {
+    /// Wait for room for `bytes`, returning `None` if `stale` becomes true
+    /// while waiting so a superseded request never holds a budget slot
+    /// behind the picture the user actually moved to.
+    fn acquire(&self, bytes: usize, stale: impl Fn() -> bool) -> Option<BudgetGuard<'_>> {
         let mut used = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         // Always let a single decode run even if its estimate exceeds `limit`,
         // so oversized images can never deadlock.
         while *used > 0 && used.saturating_add(bytes) > self.limit {
-            used = self.cvar.wait(used).unwrap_or_else(|e| e.into_inner());
+            if stale() {
+                return None;
+            }
+            used = self
+                .cvar
+                .wait_timeout(used, std::time::Duration::from_millis(20))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
         *used = used.saturating_add(bytes);
-        BudgetGuard {
+        Some(BudgetGuard {
             budget: self,
             bytes,
-        }
+        })
     }
 }
 
@@ -100,7 +110,7 @@ fn estimated_full_bytes(size: u32) -> usize {
 pub struct Loader {
     queue: Queue,
     rx: Receiver<Reply>,
-    generation: AtomicU64,
+    generation: Arc<AtomicU64>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -121,11 +131,13 @@ impl Loader {
         // while huge 6000 px decodes automatically serialize.
         let budget = Arc::new(DecodeBudget::new(256 * 1024 * 1024));
 
+        let generation = Arc::new(AtomicU64::new(1));
         for _ in 0..workers {
             let queue = Arc::clone(&queue);
             let tx = tx.clone();
             let shutdown = Arc::clone(&shutdown);
             let budget = Arc::clone(&budget);
+            let generation = Arc::clone(&generation);
             let wakeup = wakeup.clone();
             let _ = thread::Builder::new()
                 .name("lumiere-decode".into())
@@ -144,9 +156,23 @@ impl Loader {
                         };
                         drop(pending);
 
+                        // A request superseded while queued or waiting for
+                        // the budget gate is dropped instead of decoding:
+                        // its reply would be discarded anyway, and the
+                        // decode itself can hold the gate for seconds on a
+                        // 48 MP photo.
+                        if request.generation < generation.load(Ordering::Relaxed) {
+                            continue;
+                        }
+
                         let result = {
                             let _guard = if request.kind == Kind::Full {
-                                Some(budget.acquire(estimated_full_bytes(request.size)))
+                                match budget.acquire(estimated_full_bytes(request.size), || {
+                                    request.generation < generation.load(Ordering::Relaxed)
+                                }) {
+                                    Some(guard) => Some(guard),
+                                    None => continue,
+                                }
                             } else {
                                 None
                             };
@@ -174,7 +200,7 @@ impl Loader {
         Self {
             queue,
             rx,
-            generation: AtomicU64::new(1),
+            generation,
             shutdown,
         }
     }
