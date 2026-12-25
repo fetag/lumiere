@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-12-25
+
+### Added
+
+- **Localization**: the menu bar, dialogs and status messages now follow the
+  system locale — Traditional Chinese, Japanese, Spanish, Korean, German,
+  French, Brazilian Portuguese (`pt-BR`), Arabic, Hindi and Indonesian,
+  falling back to English for any other locale. Folder and file names are
+  left as-is.
+
 ### Changed
 
 - The macOS release asset is now a `.dmg` disk image with a
@@ -26,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   geometry.
 
 ## [0.1.10] - 2026-12-20
+
 
 ### Added
 
@@ -270,7 +281,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ImageIO on macOS), recoverable delete to the system Trash, and persistent
   session state.
 
-[Unreleased]: https://github.com/fetag/lumiere/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/fetag/lumiere/compare/v0.1.11...HEAD
+[0.1.11]: https://github.com/fetag/lumiere/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/fetag/lumiere/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/fetag/lumiere/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/fetag/lumiere/compare/v0.1.7...v0.1.8
