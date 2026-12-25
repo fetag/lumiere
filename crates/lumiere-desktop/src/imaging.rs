@@ -8,10 +8,9 @@ use std::{error::Error, fmt};
 
 use image::{ImageDecoder, ImageReader};
 
-use lumiere_core::imaging::{
-    apply_orientation, decode_pcx, decode_with_image, decode_with_image_at,
-    decode_with_image_oriented,
-};
+use lumiere_core::imaging::{decode_pcx, decode_with_image, decode_with_image_at, decode_with_image_oriented};
+#[cfg(target_os = "macos")]
+use lumiere_core::imaging::apply_orientation;
 /// Decoding happens before a texture can be downscaled. Keep untrusted images
 /// from making a worker allocate an unbounded RGBA buffer (four workers may
 /// decode concurrently).

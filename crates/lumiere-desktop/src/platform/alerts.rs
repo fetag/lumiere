@@ -81,7 +81,7 @@ pub fn confirm_trash(lang: Language, paths: &[PathBuf]) -> Confirmation {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = paths;
+        let _ = (lang, paths);
         Confirmation::Unavailable
     }
 }

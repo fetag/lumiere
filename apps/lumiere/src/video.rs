@@ -241,12 +241,12 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
             )));
         } else {
             ui.add_space(40.0);
-            ui.label(
-                app.video_player
-                    .error
-                    .as_deref()
-                    .unwrap_or_else(|| app.t("Loading video…").into_owned()),
-            );
+            let status = app
+                .video_player
+                .error
+                .clone()
+                .unwrap_or_else(|| app.t("Loading video…").into_owned());
+            ui.label(status);
             ui.add_space(40.0);
         }
         ui.horizontal(|ui| {
