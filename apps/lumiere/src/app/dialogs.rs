@@ -6,6 +6,7 @@ impl App {
     // -- dialogs -----------------------------------------------------------
 
     pub(super) fn options_window(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let mut clear_cache = false;
         let mut rescan = false;
         let mut open = self.settings_open;
@@ -23,7 +24,7 @@ impl App {
             );
         }
         let mut pending: Vec<(&'static str, bool)> = Vec::new();
-        egui::Window::new("Settings")
+        egui::Window::new(super::i18n::tr(lang, "Settings").as_ref())
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -33,9 +34,9 @@ impl App {
                 ui.set_width(390.0);
                 ui.add_space(2.0);
 
-                Self::settings_group(ui, "Browser", None, |ui| {
+                Self::settings_group(ui, &super::i18n::tr(lang, "Browser"), None, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Thumbnail size");
+                        ui.label(super::i18n::tr(lang, "Thumbnail size").as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(format!("{} px", self.thumb_size));
                             let mut size = self.thumb_size as f32;
@@ -47,7 +48,7 @@ impl App {
                     });
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label("Show folders in browser");
+                        ui.label(super::i18n::tr(lang, "Show folders in browser").as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::settings_switch(ui, &mut self.show_folders).changed() {
                                 rescan = true;
@@ -56,9 +57,9 @@ impl App {
                     });
                 });
 
-                Self::settings_group(ui, "Viewer", None, |ui| {
+                Self::settings_group(ui, &super::i18n::tr(lang, "Viewer"), None, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Use black background");
+                        ui.label(super::i18n::tr(lang, "Use black background").as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::settings_switch(ui, &mut self.canvas_dark).changed() {
                                 ctx.request_repaint();
@@ -67,9 +68,9 @@ impl App {
                     });
                 });
 
-                Self::settings_group(ui, "Slideshow", None, |ui| {
+                Self::settings_group(ui, &super::i18n::tr(lang, "Slideshow"), None, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Change image every");
+                        ui.label(super::i18n::tr(lang, "Change image every").as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(format!("{:.1} s", self.slideshow_delay));
                             theme::settings_slider(ui, &mut self.slideshow_delay, 0.5..=30.0, 0.5);
@@ -77,18 +78,18 @@ impl App {
                     });
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label("Enter full screen automatically");
+                        ui.label(super::i18n::tr(lang, "Enter full screen automatically").as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             theme::settings_switch(ui, &mut self.slideshow_fullscreen);
                         });
                     });
                 });
 
-                Self::settings_group(ui, "Storage", None, |ui| {
+                Self::settings_group(ui, &super::i18n::tr(lang, "Storage"), None, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Thumbnail cache");
+                        ui.label(super::i18n::tr(lang, "Thumbnail cache").as_ref());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Clear Cache…").clicked() {
+                            if ui.button(super::i18n::tr(lang, "Clear Cache…").as_ref()).clicked() {
                                 clear_cache = true;
                             }
                         });
@@ -106,7 +107,7 @@ impl App {
                 // instead of pushing the window off screen.
                 let row_height =
                     ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y + 1.0;
-                Self::settings_group(ui, "File Types", Some(6.0 * row_height), |ui| {
+                Self::settings_group(ui, &super::i18n::tr(lang, "File Types"), Some(6.0 * row_height), |ui| {
                     let bindings = self
                         .file_type_bindings
                         .as_mut()
@@ -160,12 +161,12 @@ impl App {
                 {
                     *slot = !on;
                 }
-                self.notify(format!("File types: {message}"));
+                self.notify(self.fmt("File types: {message}", &[("message", &message)]));
             }
         }
         #[cfg(all(target_os = "macos", not(test)))]
         if prompt_expected {
-            self.notify("macOS will ask you to confirm the new default app");
+            self.notify(self.t("macOS will ask you to confirm the new default app").into_owned());
         }
         if !open {
             self.file_type_bindings = None;
@@ -176,7 +177,7 @@ impl App {
             self.caches.clear_thumbs();
             let (_, dropped) = self.loader.bump_generation();
             self.caches.abandon(&dropped);
-            self.notify(format!("Cleared {removed} cached thumbnail(s)"));
+            self.notify(self.fmt("Cleared {n} cached thumbnail(s)", &[("n", &removed.to_string())]));
         }
         if rescan {
             self.rescan();
@@ -216,9 +217,10 @@ impl App {
     }
 
     pub(super) fn about_window(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let mut open = self.about_open;
         let icon = self.about_icon(ctx);
-        egui::Window::new("About Lumiere")
+        egui::Window::new(super::i18n::tr(lang, "About Lumiere").as_ref())
             .open(&mut open)
             .resizable(false)
             .default_pos([360.0, 220.0])
@@ -255,7 +257,7 @@ impl App {
                         }
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new("Lumiere").strong());
-                            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                            ui.label(self.fmt("Version {version}", &[("version", env!("CARGO_PKG_VERSION"))]));
                         });
                     });
                     ui.add_space(8.0);
@@ -287,17 +289,18 @@ impl App {
     }
 
     pub(super) fn explore_window(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let mut open = self.explore_open;
         let mut choose: Option<PathBuf> = None;
         let mut browse: Option<PathBuf> = None;
         let current = self.explore_path.clone();
-        egui::Window::new("Explore Folder")
+        egui::Window::new(super::i18n::tr(lang, "Explore Folder").as_ref())
             .open(&mut open)
             .default_pos([340.0, 180.0])
             .default_size([420.0, 380.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Up").clicked() {
+                    if ui.button(super::i18n::tr(lang, "Up").as_ref()).clicked() {
                         if let Some(parent) = current.parent() {
                             browse = Some(parent.to_path_buf());
                         }
@@ -316,11 +319,11 @@ impl App {
                             }
                         }
                         if dirs.iter().all(|e| !e.is_dir) {
-                            ui.label("(no folders)");
+                            ui.label(super::i18n::tr(lang, "(no folders)").as_ref());
                         }
                     });
                 ui.separator();
-                if ui.button("Select this folder").clicked() {
+                if ui.button(super::i18n::tr(lang, "Select this folder").as_ref()).clicked() {
                     choose = Some(current.clone());
                 }
             });
@@ -334,12 +337,13 @@ impl App {
     }
 
     pub(super) fn rename_window(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let Some(path) = self.rename_target.clone() else {
             return;
         };
         let mut commit = false;
         let mut cancel = false;
-        egui::Window::new("Rename")
+        egui::Window::new(super::i18n::tr(lang, "Rename").as_ref())
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -356,10 +360,10 @@ impl App {
                 response.request_focus();
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Rename").clicked() {
+                    if ui.button(super::i18n::tr(lang, "Rename").as_ref()).clicked() {
                         commit = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(super::i18n::tr(lang, "Cancel").as_ref()).clicked() {
                         cancel = true;
                     }
                 });
@@ -382,6 +386,7 @@ impl App {
     /// short report of what just happened. It is never modal — the content
     /// stays usable underneath — and it goes away on its own.
     pub(super) fn notice_card(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let (title, detail, actions) = if let Some(job) = self.job.as_ref() {
             let text = if job.done == 0 {
                 format!("{} {} item(s){}", job.prefix, job.total, job.tail)
@@ -423,8 +428,8 @@ impl App {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let resp = ui.small_button("Dismiss");
-                                    theme::note_rect(ui, "Dismiss", resp.rect);
+                                    let resp = ui.small_button(super::i18n::tr(lang, "Dismiss").as_ref());
+                                    theme::note_rect(ui, &super::i18n::tr(lang, "Dismiss"), resp.rect);
                                     if resp.clicked() {
                                         self.notice = None;
                                     }
@@ -439,11 +444,11 @@ impl App {
                         ui.horizontal(|ui| {
                             for action in actions {
                                 let label = match &action {
-                                    NoticeAction::Reveal(_) => "Show in Finder",
-                                    NoticeAction::Retry(_) => "Retry",
+                                    NoticeAction::Reveal(_) => super::i18n::tr(lang, "Show in Finder").into_owned(),
+                                    NoticeAction::Retry(_) => super::i18n::tr(lang, "Retry").into_owned(),
                                 };
-                                let resp = ui.button(label);
-                                theme::note_rect(ui, label, resp.rect);
+                                let resp = ui.button(&label);
+                                theme::note_rect(ui, &label, resp.rect);
                                 if resp.clicked() {
                                     match action {
                                         NoticeAction::Reveal(path) => {
@@ -464,22 +469,23 @@ impl App {
     }
 
     pub(super) fn transfer_window(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let Some(pending) = self.transfer.clone() else {
             return;
         };
         let mut apply = false;
         let mut cancel = false;
         let title = if pending.copy {
-            "Copy to Folder"
+            super::i18n::tr(lang, "Copy to Folder").into_owned()
         } else {
-            "Move to Folder"
+            super::i18n::tr(lang, "Move to Folder").into_owned()
         };
         egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("{} item(s)", pending.paths.len()));
+                ui.label(self.fmt("{n} item(s)", &[("n", &pending.paths.len().to_string())]));
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.transfer.as_mut().unwrap().dest)
                         .desired_width(320.0)
@@ -489,11 +495,11 @@ impl App {
                 response.request_focus();
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let label = if pending.copy { "Copy" } else { "Move" };
+                    let label = if pending.copy { super::i18n::tr(lang, "Copy").into_owned() } else { super::i18n::tr(lang, "Move").into_owned() };
                     if ui.button(label).clicked() {
                         apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(super::i18n::tr(lang, "Cancel").as_ref()).clicked() {
                         cancel = true;
                     }
                 });
@@ -525,11 +531,12 @@ impl App {
     /// available. It reuses the alert's own text, so the fallback and the
     /// native alert cannot drift apart.
     pub(super) fn confirm_trash_window(&mut self, ctx: &Context) {
+        let lang = self.lang;
         let Some(paths) = self.confirm_trash.clone() else {
             return;
         };
-        let detail = crate::alerts::trash_alert_text(&paths).1;
-        egui::Window::new("Move to Trash")
+        let detail = crate::alerts::trash_alert_text(self.lang, &paths).1;
+        egui::Window::new(super::i18n::tr(lang, "Move to Trash").as_ref())
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -537,11 +544,11 @@ impl App {
                 ui.label(&detail);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Move to Trash").clicked() {
+                    if ui.button(super::i18n::tr(lang, "Move to Trash").as_ref()).clicked() {
                         self.confirm_trash = None;
                         self.trash_now(paths);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(super::i18n::tr(lang, "Cancel").as_ref()).clicked() {
                         self.confirm_trash = None;
                     }
                 });

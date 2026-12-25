@@ -1670,8 +1670,8 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
         }
         None => {
             let status = match &app.model_player.error {
-                Some(e) => format!("Failed to load {file_name}\n{e}"),
-                None => format!("Loading {file_name}…"),
+                Some(e) => app.fmt("Failed to load {file}\n{error}", &[("file", file_name.as_str()), ("error", e.as_str())]),
+                None => app.fmt("Loading {file}…", &[("file", file_name.as_str())]),
             };
             let color = if app.canvas_dark {
                 egui::Color32::from_gray(200)

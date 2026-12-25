@@ -93,7 +93,7 @@ fn tag_lookup(tag: NSInteger) -> Option<Action> {
     tags.get(tag as usize).copied()
 }
 
-pub fn sync(bar: &MenuBar) {
+pub fn sync(bar: &MenuBar, lang: lumiere_core::i18n::Language) {
     let Some(mtm) = MainThreadMarker::new() else {
         // Not on the main thread: AppKit forbids touching the menu bar, and the
         // app only ever builds it from `App::draw`, which is main-thread.
@@ -105,7 +105,7 @@ pub fn sync(bar: &MenuBar) {
 
     let target: Retained<MenuTarget> = unsafe { msg_send![MenuTarget::class(), new] };
     let mut tags: Vec<Action> = Vec::new();
-    let main = build(bar, mtm, &target, &mut tags);
+    let main = build(bar, lang, mtm, &target, &mut tags);
 
     // AppKit appends the window list to whichever menu is the Window menu, so
     // the holder has to sit in the bar itself.
@@ -141,6 +141,7 @@ pub fn take_events() -> Vec<Action> {
 
 fn build(
     bar: &MenuBar,
+    lang: lumiere_core::i18n::Language,
     mtm: MainThreadMarker,
     target: &Retained<MenuTarget>,
     tags: &mut Vec<Action>,
@@ -152,7 +153,7 @@ fn build(
     let app_menu = root_menu(mtm);
     add_items(&app_menu, &bar.app, mtm, target, tags);
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    add_standard_app_items(&app_menu, mtm, target, tags);
+    add_standard_app_items(&app_menu, lang, mtm, target, tags);
     app_item.setSubmenu(Some(&app_menu));
     main.addItem(&app_item);
 
@@ -313,6 +314,7 @@ fn key_equivalent(shortcut: Shortcut) -> (Retained<NSString>, NSEventModifierFla
 /// itself, so they go straight to the responder chain.
 fn add_standard_app_items(
     menu: &NSMenu,
+    lang: lumiere_core::i18n::Language,
     mtm: MainThreadMarker,
     target: &Retained<MenuTarget>,
     tags: &mut Vec<Action>,
@@ -353,7 +355,7 @@ fn add_standard_app_items(
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     let quit = Item::key(
-        format!("Quit {}", APP_TITLE),
+        lumiere_core::i18n::fill(&lumiere_core::i18n::tr(lang, "Quit {app}"), &[("app", APP_TITLE)]),
         Action::Quit,
         Shortcut::cmd(Key::Char('q')),
     );

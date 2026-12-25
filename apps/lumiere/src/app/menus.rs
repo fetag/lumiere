@@ -10,10 +10,10 @@ impl App {
         let sort = self.sort;
 
         let app = vec![
-            Item::command("About Lumiere", Action::About),
+            Item::command(self.t("About Lumiere"), Action::About),
             Item::Separator,
             Item::key(
-                "Settings\u{2026}",
+                self.t("Settings\u{2026}"),
                 Action::Settings,
                 Shortcut::cmd(Key::Char(',')),
             ),
@@ -21,130 +21,130 @@ impl App {
 
         let file = vec![
             Item::key(
-                "Open\u{2026}",
+                self.t("Open\u{2026}"),
                 Action::OpenFolder,
                 Shortcut::cmd(Key::Char('o')),
             ),
             Item::Separator,
-            Item::key("Get Info", Action::GetInfo, Shortcut::cmd(Key::Char('i'))),
+            Item::key(self.t("Get Info"), Action::GetInfo, Shortcut::cmd(Key::Char('i'))),
             Item::Command {
-                label: "Rename\u{2026}".into(),
+                label: self.t("Rename\u{2026}").into(),
                 shortcut: Some(Shortcut::cmd(Key::Char('r')).option()),
                 action: Action::Rename,
                 enabled: has_entry,
                 marked: false,
             },
             self.key_item(
-                "Move to Trash",
+                self.t("Move to Trash"),
                 Action::MoveToTrash,
                 Shortcut::plain(Key::Delete),
             )
             .with_enabled(has_entry),
             Item::Separator,
-            Item::command("Move to Folder\u{2026}", Action::MoveToFolder),
-            Item::command("Copy to Folder\u{2026}", Action::CopyToFolder),
+            Item::command(self.t("Move to Folder\u{2026}"), Action::MoveToFolder),
+            Item::command(self.t("Copy to Folder\u{2026}"), Action::CopyToFolder),
         ];
 
         let edit = vec![
             self.key_item(
-                "Select All",
+                self.t("Select All"),
                 Action::SelectAll,
                 Shortcut::cmd(Key::Char('a')),
             ),
             self.key_item(
-                "Select None",
+                self.t("Select None"),
                 Action::SelectNone,
                 Shortcut::cmd(Key::Char('a')).shift(),
             ),
             self.key_item(
-                "Invert Selection",
+                self.t("Invert Selection"),
                 Action::InvertSelection,
                 Shortcut::cmd(Key::Char('a')).option(),
             ),
             Item::Separator,
             Item::key(
-                "Rotate Left",
+                self.t("Rotate Left"),
                 Action::RotateCCW,
                 Shortcut::cmd(Key::Char('l')).shift(),
             ),
             Item::key(
-                "Rotate Right",
+                self.t("Rotate Right"),
                 Action::RotateCW,
                 Shortcut::cmd(Key::Char('r')).shift(),
             ),
-            Item::toggle("Flip Horizontal", Action::FlipH, self.flip_h),
-            Item::toggle("Flip Vertical", Action::FlipV, self.flip_v),
+            Item::toggle(self.t("Flip Horizontal"), Action::FlipH, self.flip_h),
+            Item::toggle(self.t("Flip Vertical"), Action::FlipV, self.flip_v),
         ];
 
         let view = vec![
-            Item::key("Reload", Action::Reload, Shortcut::cmd(Key::Char('r'))),
+            Item::key(self.t("Reload"), Action::Reload, Shortcut::cmd(Key::Char('r'))),
             Item::Separator,
             Item::key(
-                "Actual Size",
+                self.t("Actual Size"),
                 Action::ActualSize,
                 Shortcut::cmd(Key::Char('0')),
             ),
-            Item::key("Zoom In", Action::ZoomIn, Shortcut::cmd(Key::Char('+'))),
-            Item::key("Zoom Out", Action::ZoomOut, Shortcut::cmd(Key::Char('-'))),
+            Item::key(self.t("Zoom In"), Action::ZoomIn, Shortcut::cmd(Key::Char('+'))),
+            Item::key(self.t("Zoom Out"), Action::ZoomOut, Shortcut::cmd(Key::Char('-'))),
             Item::key(
-                "Fit to Window",
+                self.t("Fit to Window"),
                 Action::FitWindow,
                 Shortcut::cmd(Key::Char('f')).shift(),
             ),
             Item::Separator,
             Item::toggle_key(
-                "Show Sidebar",
+                self.t("Show Sidebar"),
                 Action::ToggleSidebar,
                 Shortcut::cmd(Key::Char('s')).control(),
                 self.show_sidebar,
             ),
             Item::toggle_key(
-                "Show Toolbar",
+                self.t("Show Toolbar"),
                 Action::ToggleToolbar,
                 Shortcut::cmd(Key::Char('t')).option(),
                 self.show_toolbar,
             ),
             Item::toggle_key(
-                "Show Inspector",
+                self.t("Show Inspector"),
                 Action::ToggleInspector,
                 Shortcut::cmd(Key::Char('i')).option(),
                 self.show_inspector,
             ),
-            Item::toggle("Show Status Bar", Action::ToggleStatus, self.show_status),
+            Item::toggle(self.t("Show Status Bar"), Action::ToggleStatus, self.show_status),
             Item::Separator,
             Item::toggle(
-                "Small Thumbnails",
+                self.t("Small Thumbnails"),
                 Action::ThumbSmall,
                 self.thumb_size <= 80,
             ),
             Item::toggle(
-                "Medium Thumbnails",
+                self.t("Medium Thumbnails"),
                 Action::ThumbMedium,
                 self.thumb_size > 80 && self.thumb_size < 160,
             ),
             Item::toggle(
-                "Large Thumbnails",
+                self.t("Large Thumbnails"),
                 Action::ThumbLarge,
                 self.thumb_size >= 160,
             ),
             Item::submenu(
-                "Sort",
+                self.t("Sort"),
                 vec![
-                    Item::toggle("by Name", Action::SortByName, sort == SortKey::Name),
-                    Item::toggle("by Date", Action::SortByDate, sort == SortKey::Date),
-                    Item::toggle("by Size", Action::SortBySize, sort == SortKey::Size),
-                    Item::toggle("by Type", Action::SortByType, sort == SortKey::Type),
+                    Item::toggle(self.t("by Name"), Action::SortByName, sort == SortKey::Name),
+                    Item::toggle(self.t("by Date"), Action::SortByDate, sort == SortKey::Date),
+                    Item::toggle(self.t("by Size"), Action::SortBySize, sort == SortKey::Size),
+                    Item::toggle(self.t("by Type"), Action::SortByType, sort == SortKey::Type),
                     Item::Separator,
-                    Item::toggle("Reverse order", Action::ToggleReverse, self.sort_reverse),
+                    Item::toggle(self.t("Reverse order"), Action::ToggleReverse, self.sort_reverse),
                 ],
             ),
-            Item::toggle("Show Folders", Action::ToggleFolders, self.show_folders),
+            Item::toggle(self.t("Show Folders"), Action::ToggleFolders, self.show_folders),
             Item::Separator,
             Item::key(
                 if self.fullscreen {
-                    "Exit Full Screen"
+                    self.t("Exit Full Screen")
                 } else {
-                    "Enter Full Screen"
+                    self.t("Enter Full Screen")
                 },
                 Action::ToggleFullscreen,
                 Shortcut::cmd(Key::Char('f')).control(),
@@ -158,10 +158,10 @@ impl App {
         // focused entry.
         let view_image =
             if self.text_focused || self.grid_focus.is_some() || self.sidebar_focus.is_some() {
-                Item::command("View Image", Action::OpenViewer)
+                Item::command(self.t("View Image"), Action::OpenViewer)
             } else {
                 Item::key(
-                    "View Image",
+                    self.t("View Image"),
                     Action::OpenViewer,
                     Shortcut::plain(Key::Return),
                 )
@@ -169,54 +169,54 @@ impl App {
 
         let go = vec![
             self.nav_item(
-                "Back",
+                self.t("Back"),
                 Action::GoBack,
                 Shortcut::plain(Key::ArrowLeft).option(),
                 !self.history_back.is_empty(),
             ),
             self.nav_item(
-                "Forward",
+                self.t("Forward"),
                 Action::GoForward,
                 Shortcut::plain(Key::ArrowRight).option(),
                 !self.history_fwd.is_empty(),
             ),
             Item::Separator,
             Item::key(
-                "Up One Level",
+                self.t("Up One Level"),
                 Action::UpFolder,
                 Shortcut::cmd(Key::Char('u')).shift(),
             ),
             Item::key(
-                "Home",
+                self.t("Home"),
                 Action::GoHome,
                 Shortcut::cmd(Key::Char('h')).shift(),
             ),
             Item::key(
-                "Pictures",
+                self.t("Pictures"),
                 Action::GoPictures,
                 Shortcut::cmd(Key::Char('p')).shift(),
             ),
             Item::Separator,
             self.nav_item(
-                "First Image",
+                self.t("First Image"),
                 Action::FirstImage,
                 Shortcut::plain(Key::Home),
                 true,
             ),
             self.nav_item(
-                "Previous Image",
+                self.t("Previous Image"),
                 Action::PrevImage,
                 Shortcut::plain(Key::PageUp),
                 true,
             ),
             self.nav_item(
-                "Next Image",
+                self.t("Next Image"),
                 Action::NextImage,
                 Shortcut::plain(Key::PageDown),
                 true,
             ),
             self.nav_item(
-                "Last Image",
+                self.t("Last Image"),
                 Action::LastImage,
                 Shortcut::plain(Key::End),
                 true,
@@ -224,7 +224,7 @@ impl App {
             Item::Separator,
             view_image.with_enabled(has_image),
             Item::Command {
-                label: "Back to Browser".into(),
+                label: self.t("Back to Browser").into(),
                 shortcut: None,
                 action: Action::CloseViewer,
                 enabled: self.mode == Mode::Viewer,
@@ -233,13 +233,13 @@ impl App {
             Item::Separator,
             if self.slideshow {
                 Item::key(
-                    "Stop Slideshow",
+                    self.t("Stop Slideshow"),
                     Action::StopSlideshow,
                     Shortcut::cmd(Key::Char('y')).shift(),
                 )
             } else {
                 Item::Command {
-                    label: "Play Slideshow".into(),
+                    label: self.t("Play Slideshow").into(),
                     shortcut: Some(Shortcut::cmd(Key::Char('y')).shift()),
                     action: Action::Slideshow,
                     enabled: self.entries.iter().any(|e| e.is_image),
@@ -251,10 +251,10 @@ impl App {
         crate::menu::MenuBar {
             app,
             menus: vec![
-                ("File".into(), file),
-                ("Edit".into(), edit),
-                ("View".into(), view),
-                ("Go".into(), go),
+                (self.t("File").into(), file),
+                (self.t("Edit").into(), edit),
+                (self.t("View").into(), view),
+                (self.t("Go").into(), go),
             ],
         }
     }
@@ -262,7 +262,7 @@ impl App {
     /// A menu item whose key equivalent is withdrawn while a text field owns the
     /// keyboard: `⌘A` has to select the text, `⌘\u{232B}` delete to the start of the
     /// line, and Return has to confirm the edit.
-    pub(super) fn key_item(&self, label: &str, action: Action, shortcut: Shortcut) -> Item {
+    pub(super) fn key_item(&self, label: impl Into<String>, action: Action, shortcut: Shortcut) -> Item {
         if self.text_focused {
             Item::command(label, action)
         } else {
@@ -278,7 +278,7 @@ impl App {
     /// shortcut so the keys keep doing cursor work instead of navigating.
     pub(super) fn nav_item(
         &self,
-        label: &str,
+        label: impl Into<String>,
         action: Action,
         shortcut: Shortcut,
         enabled: bool,
@@ -382,44 +382,45 @@ impl App {
             if theme::tool_button(ui, Icon::Home, "Home folder", true).clicked() {
                 pending.push(Action::GoHome);
             }
-            if theme::tool_button(ui, Icon::Refresh, "Refresh", true).clicked() {
+            if theme::tool_button(ui, Icon::Refresh, &self.t("Refresh"), true).clicked() {
                 pending.push(Action::Reload);
             }
             theme::vtool_separator(ui);
-            if theme::tool_button(ui, Icon::ThumbSmall, "Small thumbnails", true).clicked() {
+            if theme::tool_button(ui, Icon::ThumbSmall, &self.t("Small thumbnails"), true).clicked() {
                 pending.push(Action::ThumbSmall);
             }
-            if theme::tool_button(ui, Icon::ThumbMedium, "Medium thumbnails", true).clicked() {
+            if theme::tool_button(ui, Icon::ThumbMedium, &self.t("Medium thumbnails"), true).clicked() {
                 pending.push(Action::ThumbMedium);
             }
-            if theme::tool_button(ui, Icon::ThumbLarge, "Large thumbnails", true).clicked() {
+            if theme::tool_button(ui, Icon::ThumbLarge, &self.t("Large thumbnails"), true).clicked() {
                 pending.push(Action::ThumbLarge);
             }
             theme::vtool_separator(ui);
-            if theme::tool_button(ui, Icon::First, "First image", true).clicked() {
+            if theme::tool_button(ui, Icon::First, &self.t("First image"), true).clicked() {
                 pending.push(Action::FirstImage);
             }
-            if theme::tool_button(ui, Icon::Prev, "Previous image", true).clicked() {
+            if theme::tool_button(ui, Icon::Prev, &self.t("Previous image"), true).clicked() {
                 pending.push(Action::PrevImage);
             }
-            if theme::tool_button(ui, Icon::Next, "Next image", true).clicked() {
+            if theme::tool_button(ui, Icon::Next, &self.t("Next image"), true).clicked() {
                 pending.push(Action::NextImage);
             }
-            if theme::tool_button(ui, Icon::Last, "Last image", true).clicked() {
+            if theme::tool_button(ui, Icon::Last, &self.t("Last image"), true).clicked() {
                 pending.push(Action::LastImage);
             }
             theme::vtool_separator(ui);
             // Enabled exactly like the Go ▸ Play Slideshow menu item.
-            if theme::tool_button(ui, Icon::Slideshow, "Slideshow", has_image).clicked() {
+            if theme::tool_button(ui, Icon::Slideshow, &self.t("Slideshow"), has_image).clicked() {
                 pending.push(Action::Slideshow);
             }
             theme::vtool_separator(ui);
             // Enabled exactly like the File ▸ Move to Trash menu item.
             let trash_key = Shortcut::plain(Key::Delete).display();
+            let trash_title = self.t("Move to Trash");
             if theme::tool_button_with_shortcut(
                 ui,
                 Icon::Delete,
-                "Move to Trash",
+                &trash_title,
                 &trash_key,
                 self.current().is_some(),
             )
@@ -430,7 +431,7 @@ impl App {
             // The Information view was merged into the preview pane, so this
             // button carries that pane: it shows the pane and, when it is
             // already open, hides it again.
-            if theme::tool_button_toggle(ui, Icon::Info, "Get Info", true, self.show_inspector)
+            if theme::tool_button_toggle(ui, Icon::Info, &self.t("Get Info"), true, self.show_inspector)
                 .clicked()
             {
                 pending.push(Action::ToggleInspector);
@@ -451,7 +452,7 @@ impl App {
         let mut filter_anchor: Option<egui::Rect> = None;
 
         ui.horizontal(|ui| {
-            ui.label("Address:");
+            ui.label(self.t("Address:"));
             let response = ui.add_sized(
                 [(ui.available_width() - 230.0).max(120.0), 20.0],
                 egui::TextEdit::singleline(&mut self.path_edit).font(egui::FontId::monospace(12.0)),
@@ -460,15 +461,15 @@ impl App {
             if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 navigate = Some(PathBuf::from(self.path_edit.trim()));
             }
-            let go = ui.button("Go");
-            theme::note_rect(ui, "Go", go.rect);
+            let go = ui.button(self.t("Go"));
+            theme::note_rect(ui, &self.t("Go"), go.rect);
             if go.clicked() {
                 navigate = Some(PathBuf::from(self.path_edit.trim()));
             }
             // The button wears the active pattern, so an unusual filter is
             // visible at a glance.
             let filter_label = if self.filter == "*.*" {
-                "Filter\u{2026}".to_owned()
+                self.t("Filter\u{2026}").into_owned()
             } else {
                 self.filter.clone()
             };
@@ -493,27 +494,27 @@ impl App {
                     .show(ui.ctx(), |ui| {
                         egui::Frame::window(ui.style()).show(ui, |ui| {
                             ui.set_min_width(200.0);
-                            ui.label("Files:");
+                            ui.label(self.t("Files:"));
                             ui.horizontal(|ui| {
                                 let response = ui.add_sized(
                                     [130.0, 20.0],
                                     egui::TextEdit::singleline(&mut self.filter_edit),
                                 );
                                 self.text_field_ids.push(response.id);
-                                theme::note_rect(ui, "Files filter", response.rect);
+                                theme::note_rect(ui, &self.t("Files filter"), response.rect);
                                 // A commit on focus loss keeps a typed
                                 // pattern from being lost by clicking away.
                                 if response.lost_focus() {
                                     commit = true;
                                 }
-                                let apply = ui.button("Apply");
-                                theme::note_rect(ui, "Apply", apply.rect);
+                                let apply = ui.button(self.t("Apply"));
+                                theme::note_rect(ui, &self.t("Apply"), apply.rect);
                                 if apply.clicked() {
                                     commit = true;
                                     close = true;
                                 }
-                                let clear = ui.button("Clear");
-                                theme::note_rect(ui, "Clear", clear.rect);
+                                let clear = ui.button(self.t("Clear"));
+                                theme::note_rect(ui, &self.t("Clear"), clear.rect);
                                 if clear.clicked() {
                                     self.filter_edit = "*.*".to_owned();
                                     commit = true;
@@ -539,7 +540,7 @@ impl App {
             if path.is_dir() {
                 self.set_dir(path);
             } else {
-                self.notify(format!("Cannot open {}", self.path_edit));
+                self.notify(self.fmt("Cannot open {path}", &[("path", &self.path_edit.clone())]));
             }
         }
         if rescan {
@@ -550,11 +551,13 @@ impl App {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let images = self.entries.iter().filter(|e| e.is_image).count();
         let folders = self.entries.iter().filter(|e| e.is_dir).count();
-        let left = format!(
-            "{} image(s), {} folder(s), {} selected",
-            images,
-            folders,
-            self.multi.len().max(1)
+        let left = self.fmt(
+            "{images} image(s), {folders} folder(s), {selected} selected",
+            &[
+                ("images", &images.to_string()),
+                ("folders", &folders.to_string()),
+                ("selected", &self.multi.len().max(1).to_string()),
+            ],
         );
 
         let middle = self

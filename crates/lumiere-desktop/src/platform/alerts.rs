@@ -9,6 +9,9 @@
 
 use std::path::PathBuf;
 
+use lumiere_core::i18n::{fill, tr, Language};
+
+
 /// The outcome of asking the user to confirm a destructive operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirmation {
@@ -30,29 +33,39 @@ const MAX_LISTED_NAMES: usize = 5;
 /// The names are listed as-is and the count is always in the message, so the
 /// user sees exactly what is about to be moved. Shared with the built-in
 /// fallback dialog, so both backends say the same thing.
-pub fn trash_alert_text(paths: &[PathBuf]) -> (String, String) {
+pub fn trash_alert_text(lang: Language, paths: &[PathBuf]) -> (String, String) {
     let names = trash_names(paths);
+    let title = tr(lang, "Move to Trash").into_owned();
     match names.len() {
-        0 => ("Move to Trash".into(), "Nothing is selected.".into()),
+        0 => (title, tr(lang, "Nothing is selected.").into_owned()),
         1 => {
             let name = &names[0];
             (
-                "Move to Trash".into(),
-                format!("Move \u{201C}{name}\u{201D} to the Trash?"),
+                title,
+                fill(
+                    &tr(lang, "Move {name} to the Trash?"),
+                    &[("name", &format!("\u{201C}{name}\u{201D}"))],
+                ),
             )
         }
         _ => {
-            let mut detail = format!("Move {} items to the Trash?", names.len());
+            let mut detail = fill(
+                &tr(lang, "Move {n} items to the Trash?"),
+                &[("n", &names.len().to_string())],
+            );
             for (i, name) in names.iter().take(MAX_LISTED_NAMES).enumerate() {
                 detail.push_str(&format!("\n{}. {name}", i + 1));
             }
             if names.len() > MAX_LISTED_NAMES {
                 detail.push_str(&format!(
-                    "\n\u{2026}and {} more",
-                    names.len() - MAX_LISTED_NAMES
+                    "\n\u{2026}{}",
+                    fill(
+                        &tr(lang, "and {n} more"),
+                        &[("n", &(names.len() - MAX_LISTED_NAMES).to_string())]
+                    )
                 ));
             }
-            ("Move to Trash".into(), detail)
+            (title, detail)
         }
     }
 }
@@ -61,10 +74,10 @@ pub fn trash_alert_text(paths: &[PathBuf]) -> (String, String) {
 pub use crate::trash_names;
 
 /// Ask, with a native alert, whether `paths` may be moved to the Trash.
-pub fn confirm_trash(paths: &[PathBuf]) -> Confirmation {
+pub fn confirm_trash(lang: Language, paths: &[PathBuf]) -> Confirmation {
     #[cfg(target_os = "macos")]
     {
-        native_confirm_trash(paths)
+        native_confirm_trash(lang, paths)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -75,7 +88,7 @@ pub fn confirm_trash(paths: &[PathBuf]) -> Confirmation {
 
 /// The macOS implementation: a real `NSAlert`.
 #[cfg(target_os = "macos")]
-fn native_confirm_trash(paths: &[PathBuf]) -> Confirmation {
+fn native_confirm_trash(lang: Language, paths: &[PathBuf]) -> Confirmation {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSAlertStyle};
     use objc2_foundation::NSString;
@@ -89,7 +102,7 @@ fn native_confirm_trash(paths: &[PathBuf]) -> Confirmation {
         return Confirmation::Unavailable;
     };
 
-    let (message, detail) = trash_alert_text(paths);
+    let (message, detail) = trash_alert_text(lang, paths);
     let alert = NSAlert::new(mtm);
     // Trash is recoverable, so this is a warning, not the critical style:
     // AppKit's own documentation reserves the caution badge for actions that
@@ -103,9 +116,9 @@ fn native_confirm_trash(paths: &[PathBuf]) -> Confirmation {
     // The first button added is the default button — the one Return and Esc
     // activate — so Cancel goes first: a destructive operation must never be
     // the one the keyboard confirms on its own.
-    let cancel = NSString::from_str("Cancel");
+    let cancel = NSString::from_str(&tr(lang, "Cancel"));
     alert.addButtonWithTitle(&cancel);
-    let confirm = NSString::from_str("Move to Trash");
+    let confirm = NSString::from_str(&tr(lang, "Move to Trash"));
     alert.addButtonWithTitle(&confirm);
 
     if alert.runModal() == NSAlertSecondButtonReturn {
@@ -121,9 +134,10 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+
     #[test]
     fn trash_alert_text_names_a_single_item() {
-        let (head, detail) = trash_alert_text(&[PathBuf::from("/tmp/pictures/a.jpg")]);
+        let (head, detail) = trash_alert_text(Language::En, &[PathBuf::from("/tmp/pictures/a.jpg")]);
         assert_eq!(head, "Move to Trash");
         assert!(detail.contains("a.jpg"), "{detail}");
     }
@@ -133,7 +147,7 @@ mod tests {
         let many: Vec<PathBuf> = (0..8)
             .map(|i| PathBuf::from(format!("/tmp/p{i}.jpg")))
             .collect();
-        let (_, detail) = trash_alert_text(&many);
+        let (_, detail) = trash_alert_text(Language::En, &many);
         assert!(detail.contains("8 items"), "{detail}");
         assert!(detail.contains("1. p0.jpg"), "{detail}");
         assert!(!detail.contains("p6.jpg"), "{detail}");

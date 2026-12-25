@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, TextureHandle, TextureOptions, Vec2};
 
 use crate::file_ops::{self, Outcome as OpOutcome};
+use lumiere_core::i18n;
 use crate::filetypes;
 use crate::fsmodel::{self, Entry, SortKey};
 use crate::imaging::{self, Info};
@@ -60,6 +61,8 @@ impl Default for SlideshowView {
 }
 
 pub struct App {
+    /// UI language, detected once from the system locale at startup.
+    pub lang: lumiere_core::i18n::Language,
     pub mode: Mode,
     pub dir: PathBuf,
     pub entries: Vec<Entry>,
@@ -299,10 +302,10 @@ enum PendingSystemAction {
 /// freezes the window. The worker reports progress ticks and one final
 /// outcome over the channel; `pump_job` drains it every frame.
 struct RunningJob {
-    /// "Moving" or "Copying".
-    prefix: &'static str,
-    /// " to the Trash" for trash runs, "" otherwise.
-    tail: &'static str,
+    /// "Moving" or "Copying" (translated).
+    prefix: String,
+    /// " to the Trash" for trash runs, "" otherwise (translated).
+    tail: String,
     /// The operation itself, kept so its failures can be retried.
     op: FileOp,
     total: usize,
@@ -401,6 +404,13 @@ impl App {
         // Both swipe clock fields start from one instant.
         let gesture_start = Instant::now();
         let mut app = Self {
+            // Tests pin English so menu expectations do not depend on the
+            // machine running them; the real app follows the system locale.
+            lang: if cfg!(test) {
+                lumiere_core::i18n::Language::En
+            } else {
+                lumiere_core::i18n::detect_language()
+            },
             mode: Mode::Browser,
             dir: dir.clone(),
             entries: Vec::new(),
@@ -911,6 +921,16 @@ impl App {
         self.pan = Vec2::ZERO;
     }
 
+    /// Translated UI string for `key` (the English text).
+    pub fn t<'a>(&self, key: &'a str) -> std::borrow::Cow<'a, str> {
+        lumiere_core::i18n::tr(self.lang, key)
+    }
+
+    /// Translated template with `{name}`-style placeholders filled in.
+    pub fn fmt(&self, key: &str, replacements: &[(&str, &str)]) -> String {
+        lumiere_core::i18n::fill(&self.t(key), replacements)
+    }
+
     /// Report an event briefly and non-modally as the floating card.
     pub fn notify(&mut self, message: impl Into<String>) {
         self.set_notice(message.into(), None, Vec::new());
@@ -942,7 +962,7 @@ impl App {
             return;
         }
         if !crate::panels::share_paths(&paths) {
-            self.notify("Sharing is unavailable");
+            self.notify(self.t("Sharing is unavailable").into_owned());
         }
     }
 
@@ -970,7 +990,7 @@ impl App {
             return;
         };
         if !crate::panels::reveal_in_finder(first) {
-            self.notify("Reveal in Finder is unavailable");
+            self.notify(self.t("Reveal in Finder is unavailable").into_owned());
         }
     }
 
@@ -1117,7 +1137,7 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        match crate::alerts::confirm_trash(&paths) {
+        match crate::alerts::confirm_trash(self.lang, &paths) {
             crate::alerts::Confirmation::Confirmed => self.trash_now(paths),
             crate::alerts::Confirmation::Cancelled => {}
             crate::alerts::Confirmation::Unavailable => {
@@ -1197,8 +1217,14 @@ impl App {
             return;
         }
         let (prefix, tail) = match &op {
-            FileOp::Transfer { copy, .. } => (if *copy { "Copying" } else { "Moving" }, ""),
-            FileOp::Trash { .. } => ("Moving", " to the Trash"),
+            FileOp::Transfer { copy, .. } => (
+                self.t(if *copy { "Copying" } else { "Moving" }).into_owned(),
+                String::new(),
+            ),
+            FileOp::Trash { .. } => (
+                self.t("Moving").into_owned(),
+                self.t(" to the Trash").into_owned(),
+            ),
         };
         let total = match &op {
             FileOp::Transfer { paths, .. } | FileOp::Trash { paths } => paths.len(),
@@ -1368,18 +1394,35 @@ impl App {
             // Every item already lived in that folder: there was nothing to do.
             return;
         }
-        let verb = if copy { "Copied" } else { "Moved" };
+        let verb = self.t(if copy { "Copied" } else { "Moved" }).into_owned();
         if outcome.failures.is_empty() {
-            self.set_notice(format!("{verb} {total} item(s)"), None, Vec::new());
+            self.set_notice(
+                self.fmt(
+                    "{verb} {n} item(s)",
+                    &[("verb", &verb), ("n", &total.to_string())],
+                ),
+                None,
+                Vec::new(),
+            );
             return;
         }
         let title = if outcome.moved == 0 {
-            format!(
-                "Couldn't {} {total} item(s)",
-                if copy { "copy" } else { "move" }
+            self.fmt(
+                "Couldn't {verb} {n} item(s)",
+                &[
+                    ("verb", &self.t(if copy { "copy" } else { "move" })),
+                    ("n", &total.to_string()),
+                ],
             )
         } else {
-            format!("{verb} {} of {total} items", outcome.moved)
+            self.fmt(
+                "{verb} {done} of {total} items",
+                &[
+                    ("verb", &verb),
+                    ("done", &outcome.moved.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            )
         };
         let retry = FileOp::Transfer {
             paths: outcome
@@ -1429,21 +1472,39 @@ impl App {
         }
         if outcome.failures.is_empty() {
             let title = if total == 1 {
-                format!("Moved {} to the Trash", file_name_of(paths.first()))
+                self.fmt(
+                    "Moved {name} to the Trash",
+                    &[("name", &file_name_of(paths.first()))],
+                )
             } else {
-                format!("Moved {total} item(s) to the Trash")
+                self.fmt(
+                    "Moved {n} item(s) to the Trash",
+                    &[("n", &total.to_string())],
+                )
             };
             self.set_notice(title, None, Vec::new());
             return;
         }
         let title = if outcome.moved == 0 {
             if total == 1 {
-                format!("Couldn't move {} to the Trash", file_name_of(paths.first()))
+                self.fmt(
+                    "Couldn't move {name} to the Trash",
+                    &[("name", &file_name_of(paths.first()))],
+                )
             } else {
-                format!("Couldn't move {total} items to the Trash")
+                self.fmt(
+                    "Couldn't move {n} items to the Trash",
+                    &[("n", &total.to_string())],
+                )
             }
         } else {
-            format!("Moved {} of {total} items to the Trash", outcome.moved)
+            self.fmt(
+                "Moved {done} of {total} items to the Trash",
+                &[
+                    ("done", &outcome.moved.to_string()),
+                    ("total", &total.to_string()),
+                ],
+            )
         };
         let retry = FileOp::Trash {
             paths: outcome
@@ -1480,13 +1541,13 @@ impl App {
             return;
         }
         if !file_ops::is_single_file_name(name) {
-            self.notify("Rename failed: enter a single file name, not a path");
+            self.notify(self.t("Rename failed: enter a single file name, not a path").into_owned());
             return;
         }
         let target = path.with_file_name(name);
         match file_ops::rename_without_replace(path, &target) {
             Ok(()) => {
-                self.notify(format!("Renamed to {name}"));
+                self.notify(self.fmt("Renamed to {name}", &[("name", name)]));
                 self.rescan();
                 if let Some(index) = self.entries.iter().position(|e| e.path == target) {
                     self.selected = index;
@@ -1496,7 +1557,7 @@ impl App {
                     self.scroll_to_selected = true;
                 }
             }
-            Err(error) => self.notify(format!("Rename failed: {error}")),
+            Err(error) => self.notify(self.fmt("Rename failed: {error}", &[("error", &error.to_string())])),
         }
     }
 }

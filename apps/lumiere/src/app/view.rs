@@ -40,14 +40,14 @@ impl App {
                             crate::panels::PanelResult::Chose(application) => Some(application),
                             crate::panels::PanelResult::Cancelled => None,
                             crate::panels::PanelResult::Unavailable => {
-                                self.notify("Application chooser is unavailable");
+                                self.notify(self.t("Application chooser is unavailable").into_owned());
                                 None
                             }
                         },
                     };
                     if let Some(application) = application {
                         if !crate::panels::open_with(&paths, &application) {
-                            self.notify("Couldn't open the file in the selected application");
+                            self.notify(self.t("Couldn't open the file in the selected application").into_owned());
                         }
                     }
                 }
@@ -126,7 +126,7 @@ impl App {
         // The native menu bar is the app's only menu on macOS: push the current
         // description to it and pick up whatever the user clicked.
         if crate::menu::NATIVE {
-            crate::menu::sync(&self.menu_spec());
+            crate::menu::sync(&self.menu_spec(), self.lang);
             for action in crate::menu::take_events() {
                 self.act(action, ctx);
             }

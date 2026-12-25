@@ -61,7 +61,7 @@ impl App {
     pub fn act(&mut self, action: Action, ctx: &Context) {
         match action {
             Action::OpenFolder => {
-                match crate::panels::choose_directory("Choose a Folder", "Choose", Some(&self.dir))
+                match crate::panels::choose_directory(&self.t("Choose a Folder"), &self.t("Choose"), Some(&self.dir))
                 {
                     crate::panels::PanelResult::Chose(path) => self.set_dir(path),
                     crate::panels::PanelResult::Cancelled => {}
@@ -465,7 +465,7 @@ impl App {
             };
             if position + 1 >= count {
                 self.act(Action::StopSlideshow, ctx);
-                self.notify("Slideshow finished");
+                self.notify(self.t("Slideshow finished").into_owned());
             } else {
                 self.purge_stale_decodes();
                 self.step_image(1);

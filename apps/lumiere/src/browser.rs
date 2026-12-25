@@ -67,16 +67,16 @@ fn path_label(path: &Path) -> String {
 /// The volume-root sidebar row: the top of the filesystem, named after each
 /// platform's own convention — the macOS system volume, the Windows system
 /// drive, or the Unix root.
-pub(crate) fn volume_root() -> SideRow {
+pub(crate) fn volume_root(lang: lumiere_core::i18n::Language) -> SideRow {
     if cfg!(windows) {
         let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
         SideRow {
-            label: format!("Local Disk ({drive})"),
+            label: lumiere_core::i18n::fill(&lumiere_core::i18n::tr(lang, "Local Disk ({drive})"), &[("drive", &drive)]),
             path: PathBuf::from(format!("{drive}\\")),
         }
     } else if cfg!(target_os = "macos") {
         SideRow {
-            label: "Macintosh HD".to_owned(),
+            label: lumiere_core::i18n::tr(lang, "Macintosh HD").into_owned(),
             path: PathBuf::from("/"),
         }
     } else {
@@ -94,7 +94,7 @@ fn sidebar_rows(app: &App) -> (Vec<SideRow>, Vec<SideRow>, Vec<SideRow>) {
     let mut favorites: Vec<SideRow> = Vec::new();
     if let Some(home) = dirs::home_dir() {
         favorites.push(SideRow {
-            label: "Home".to_owned(),
+            label: app.t("Home").into_owned(),
             path: home,
         });
     }
@@ -107,13 +107,13 @@ fn sidebar_rows(app: &App) -> (Vec<SideRow>, Vec<SideRow>, Vec<SideRow>) {
     ] {
         if let Some(path) = dir.filter(|p| p.is_dir()) {
             favorites.push(SideRow {
-                label: label.to_owned(),
+                label: app.t(label).into_owned(),
                 path,
             });
         }
     }
 
-    let mut locations: Vec<SideRow> = vec![volume_root()];
+    let mut locations: Vec<SideRow> = vec![volume_root(app.lang)];
     for path in &app.sidebar_dirs {
         locations.push(SideRow {
             label: path_label(path),
@@ -201,7 +201,7 @@ pub fn sidebar_pane(app: &mut App, ui: &mut Ui) {
             sidebar_section(
                 app,
                 ui,
-                "Favorites",
+                &app.t("Favorites"),
                 &favorites,
                 &mut base,
                 false,
@@ -210,13 +210,13 @@ pub fn sidebar_pane(app: &mut App, ui: &mut Ui) {
             sidebar_section(
                 app,
                 ui,
-                "Locations",
+                &app.t("Locations"),
                 &locations,
                 &mut base,
                 true,
                 active_row,
             );
-            sidebar_section(app, ui, "Recents", &recents, &mut base, false, active_row);
+            sidebar_section(app, ui, &app.t("Recents"), &recents, &mut base, false, active_row);
         });
 }
 
@@ -310,9 +310,9 @@ fn sidebar_section(
         if removable {
             response.context_menu(|ui| {
                 padded_menu(ui, |ui| {
-                    let resp = ui.button("Remove from Sidebar");
+                    let resp = ui.button(app.t("Remove from Sidebar").as_ref());
                     // Registered so the headless tests can find and click it.
-                    theme::note_rect(ui, "Remove from Sidebar", resp.rect);
+                    theme::note_rect(ui, &app.t("Remove from Sidebar"), resp.rect);
                     if resp.clicked() {
                         app.sidebar_remove(&path);
                         ui.close();
@@ -586,7 +586,7 @@ fn thumbnail(
     // item that a screen reader can select, and it announces the entry's
     // type and size in the value, the way a Finder cell does.
     let value = if entry.is_dir {
-        "Folder".to_owned()
+        app.t("Folder").into_owned()
     } else {
         format!(
             "{}, {}",
@@ -596,15 +596,16 @@ fn thumbnail(
     };
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::ListItem);
-        node.set_role_description(if entry.is_dir {
-            "folder"
+        let role_desc = if entry.is_dir {
+            app.t("folder").into_owned()
         } else if imaging::is_video(&entry.path) {
-            "video"
+            app.t("video").into_owned()
         } else if imaging::is_model(&entry.path) {
-            "model"
+            app.t("model").into_owned()
         } else {
-            "image"
-        });
+            app.t("image").into_owned()
+        };
+        node.set_role_description(role_desc.as_str());
         node.set_label(entry.name.as_str());
         node.set_value(value.as_str());
         node.set_selected(selected);
@@ -786,30 +787,30 @@ fn thumbnail(
                 resp.clicked()
             };
             if entry.is_image {
-                if row(ui, "View") {
+                if row(ui, &app.t("View")) {
                     app.mode = Mode::Viewer;
                     ui.close();
                 }
-            } else if row(ui, "Explore") {
+            } else if row(ui, &app.t("Explore")) {
                 app.set_dir(entry.path.clone());
                 ui.close();
             }
-            if row(ui, "Share") {
+            if row(ui, &app.t("Share")) {
                 app.defer_share_selection(app.selection_paths(), ui.ctx());
                 ui.close();
             }
-            if row(ui, "Reveal in Finder") {
+            if row(ui, &app.t("Reveal in Finder")) {
                 app.defer_reveal_selection(app.selection_paths(), ui.ctx());
                 ui.close();
             }
             if entry.is_dir {
                 let pinned = app.sidebar_dirs.contains(&entry.path);
                 let label = if pinned {
-                    "Remove from Sidebar"
+                    app.t("Remove from Sidebar").into_owned()
                 } else {
-                    "Add to Sidebar"
+                    app.t("Add to Sidebar").into_owned()
                 };
-                if row(ui, label) {
+                if row(ui, &label) {
                     if pinned {
                         app.sidebar_remove(&entry.path);
                     } else {
@@ -819,12 +820,12 @@ fn thumbnail(
                 }
             }
             if entry.is_image {
-                if row(ui, "Open with default app") {
+                if row(ui, &app.t("Open with default app")) {
                     app.selected = index;
                     app.act(Action::OpenWithDefault, ui.ctx());
                     ui.close();
                 }
-                let submenu = ui.menu_button("Open With", |ui| {
+                let submenu = ui.menu_button(app.t("Open With").as_ref(), |ui| {
                     padded_menu(ui, |ui| {
                         if let Some(applications) = app.open_with_cache.applications(&entry.path) {
                             let mut previous_default = false;
@@ -857,34 +858,34 @@ fn thumbnail(
                                 }
                             }
                         } else {
-                            ui.add_enabled(false, egui::Button::new("Loading applications…"));
+                            ui.add_enabled(false, egui::Button::new(app.t("Loading applications…").as_ref()));
                         }
                         ui.separator();
-                        if ui.button("Other…").clicked() {
+                        if ui.button(app.t("Other…").as_ref()).clicked() {
                             app.defer_open_with(app.selection_paths(), None, ui.ctx());
                             ui.close();
                         }
                     });
                 });
-                theme::note_rect(ui, "Open With", submenu.response.rect);
+                theme::note_rect(ui, &app.t("Open With"), submenu.response.rect);
             }
             // The clipboard gets the name or the full path — the reading of
             // "Copy" a picture browser can do without moving anything.
-            if row(ui, "Copy") {
+            if row(ui, &app.t("Copy")) {
                 copy_text(ui.ctx(), entry.name.clone());
                 ui.close();
             }
-            if row(ui, "Copy Path") {
+            if row(ui, &app.t("Copy Path")) {
                 copy_text(ui.ctx(), entry.path.display().to_string());
                 ui.close();
             }
-            if row(ui, "Get Info") {
+            if row(ui, &app.t("Get Info")) {
                 app.selected = index;
                 app.show_inspector = true;
                 ui.close();
             }
             ui.separator();
-            if row(ui, "Move to Trash") {
+            if row(ui, &app.t("Move to Trash")) {
                 app.begin_trash(app.selection_paths());
                 ui.close();
             }
@@ -929,7 +930,7 @@ pub fn preview_pane(app: &mut App, ui: &mut Ui) {
     ui.take_available_width();
 
     let Some(entry) = app.current().cloned() else {
-        ui.label("No selection");
+        ui.label(app.t("No selection").as_ref());
         return;
     };
 
@@ -1054,26 +1055,26 @@ pub fn preview_pane(app: &mut App, ui: &mut Ui) {
     // read shows "unknown" rather than a load state that never resolves.
     let mut rows: Vec<(String, String)> = vec![
         (
-            "Type".into(),
+            app.t("Type").into_owned(),
             if entry.is_dir {
-                "Folder".to_owned()
+                app.t("Folder").into_owned()
             } else {
                 imaging::extension(&entry.path).to_uppercase()
             },
         ),
-        ("Path".into(), entry.path.display().to_string()),
+        (app.t("Path").into_owned(), entry.path.display().to_string()),
     ];
     if entry.is_image {
         let info = app.caches.info(&entry.path);
         rows.push((
-            "Dimensions".into(),
+            app.t("Dimensions").into_owned(),
             if info.width > 0 && info.height > 0 {
                 format!("{} x {}", info.width, info.height)
             } else {
-                "unknown".into()
+                app.t("unknown").into_owned()
             },
         ));
-        rows.push(("Format".into(), info.format));
+        rows.push((app.t("Format").into_owned(), info.format));
         rows.extend(info.exif);
     }
 
@@ -1128,7 +1129,7 @@ pub fn preview_pane(app: &mut App, ui: &mut Ui) {
                     // copyable without leaving the pane.
                     click.context_menu(|ui| {
                         padded_menu(ui, |ui| {
-                            let label = format!("Copy {key}");
+                            let label = app.fmt("Copy {key}", &[("key", key.as_str())]);
                             let resp = ui.button(label.clone());
                             theme::note_rect(ui, &label, resp.rect);
                             if resp.clicked() {

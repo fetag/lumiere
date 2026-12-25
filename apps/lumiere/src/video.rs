@@ -245,16 +245,16 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
                 app.video_player
                     .error
                     .as_deref()
-                    .unwrap_or("Loading video…"),
+                    .unwrap_or_else(|| app.t("Loading video…").into_owned()),
             );
             ui.add_space(40.0);
         }
         ui.horizontal(|ui| {
-            if ui.button("Previous").clicked() {
+            if ui.button(app.t("Previous").as_ref()).clicked() {
                 app.act(Action::PrevImage, ui.ctx());
             }
             let paused = app.video_player.status.paused;
-            let button = egui::Button::new(if paused { "Play" } else { "Pause" });
+            let button = egui::Button::new(app.t(if paused { "Play" } else { "Pause" }).as_ref());
             if ui
                 .add_sized([64.0, ui.spacing().interact_size.y], button)
                 .clicked()
@@ -278,10 +278,10 @@ pub fn view(app: &mut App, ui: &mut Ui, path: &Path) {
                 }
             }
             ui.label(format!("{position:.1} / {duration:.1} s"));
-            if ui.button("Next").clicked() {
+            if ui.button(app.t("Next").as_ref()).clicked() {
                 app.act(Action::NextImage, ui.ctx());
             }
-            if ui.button("Back").clicked() {
+            if ui.button(app.t("Back").as_ref()).clicked() {
                 app.act(Action::CloseViewer, ui.ctx());
             }
         });

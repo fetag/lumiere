@@ -1174,7 +1174,7 @@ fn sidebar_navigates_to_the_selected_place() {
 
     settle(&ctx, &mut app, &mut time);
     // The volume-root row is named per platform; navigate to whichever it is.
-    let root = crate::browser::volume_root();
+    let root = crate::browser::volume_root(lumiere_core::i18n::Language::En);
     assert!(click_label(
         &ctx,
         &mut app,
@@ -2439,8 +2439,8 @@ fn queued_job_waits_for_failure_notice() {
     let path = dir.join("one.png");
     let (tx, rx) = mpsc::channel();
     app.job = Some(RunningJob {
-        prefix: "Moving",
-        tail: " to the Trash",
+        prefix: "Moving".to_owned(),
+        tail: " to the Trash".to_owned(),
         op: FileOp::Trash {
             paths: vec![path.clone()],
         },

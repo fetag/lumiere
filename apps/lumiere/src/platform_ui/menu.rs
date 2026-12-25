@@ -5,11 +5,11 @@ mod macos;
 
 /// Pushes the current menu description to the platform menu bar. A no-op where
 /// there is no native menu bar to push it to.
-pub fn sync(bar: &MenuBar) {
+pub fn sync(bar: &MenuBar, lang: lumiere_core::i18n::Language) {
     #[cfg(target_os = "macos")]
-    macos::sync(bar);
+    macos::sync(bar, lang);
     #[cfg(not(target_os = "macos"))]
-    let _ = bar;
+    let _ = (bar, lang);
 }
 
 /// Menu items the user picked since the last call.

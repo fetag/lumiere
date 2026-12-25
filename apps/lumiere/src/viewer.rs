@@ -41,12 +41,8 @@ const SWIPE_DEAD_EVENTS: u32 = 4;
 
 pub fn view(app: &mut App, ui: &mut Ui) {
     let Some(path) = app.current_image_path() else {
-        status_label(
-            ui,
-            ui.available_rect_before_wrap(),
-            "No image selected",
-            app,
-        );
+        let no_image = app.t("No image selected").into_owned();
+        status_label(ui, ui.available_rect_before_wrap(), &no_image, app);
         return;
     };
 
@@ -136,9 +132,9 @@ pub fn view(app: &mut App, ui: &mut Ui) {
             // Name the picture: "what is being processed" is only useful when
             // it says which one.
             let status = if app.caches.full_failed(&path) {
-                format!("Failed to load {file_name}")
+                app.fmt("Failed to load {file}", &[("file", &file_name)])
             } else {
-                format!("Loading {file_name}…")
+                app.fmt("Loading {file}…", &[("file", &file_name)])
             };
             status_label(ui, canvas, &status, app);
         }
@@ -146,9 +142,9 @@ pub fn view(app: &mut App, ui: &mut Ui) {
             node.set_role(egui::accesskit::Role::Image);
             node.set_label(file_name.as_str());
             if app.caches.full_failed(&path) {
-                node.set_value(format!("failed to load {file_name}"));
+                node.set_value(app.fmt("Failed to load {file}", &[("file", &file_name)]).as_str());
             } else {
-                node.set_value(format!("loading {file_name}"));
+                node.set_value(app.fmt("Loading {file}…", &[("file", &file_name)]).as_str());
             }
         });
         draw_toolbar(app, ui, canvas);
@@ -477,25 +473,20 @@ fn paint_rotated(
 /// translucent panel that matches the current light/dark appearance (like a
 /// native media HUD), built from the same buttons as the rest of the chrome.
 fn draw_toolbar(app: &mut App, ui: &mut Ui, canvas: Rect) {
-    let buttons: [(Icon, &str, Action, bool); 13] = [
-        (Icon::First, "First", Action::FirstImage, true),
-        (Icon::Prev, "Previous", Action::PrevImage, true),
-        (Icon::Next, "Next", Action::NextImage, true),
-        (Icon::Last, "Last", Action::LastImage, true),
-        (Icon::ZoomOut, "Zoom out", Action::ZoomOut, true),
-        (Icon::ZoomIn, "Zoom in", Action::ZoomIn, true),
-        (Icon::Fit, "Fit to window", Action::FitWindow, true),
-        (Icon::Actual, "Actual size", Action::ActualSize, true),
-        (Icon::RotateLeft, "Rotate left", Action::RotateCCW, true),
-        (Icon::RotateRight, "Rotate right", Action::RotateCW, true),
-        (
-            Icon::Stop,
-            "Stop slideshow",
-            Action::StopSlideshow,
-            app.slideshow,
-        ),
-        (Icon::Delete, "Move to Trash", Action::MoveToTrash, true),
-        (Icon::Browser, "Back to browser", Action::CloseViewer, true),
+    let buttons: [(Icon, String, Action, bool); 13] = [
+        (Icon::First, app.t("First").into_owned(), Action::FirstImage, true),
+        (Icon::Prev, app.t("Previous").into_owned(), Action::PrevImage, true),
+        (Icon::Next, app.t("Next").into_owned(), Action::NextImage, true),
+        (Icon::Last, app.t("Last").into_owned(), Action::LastImage, true),
+        (Icon::ZoomOut, app.t("Zoom out").into_owned(), Action::ZoomOut, true),
+        (Icon::ZoomIn, app.t("Zoom in").into_owned(), Action::ZoomIn, true),
+        (Icon::Fit, app.t("Fit to window").into_owned(), Action::FitWindow, true),
+        (Icon::Actual, app.t("Actual size").into_owned(), Action::ActualSize, true),
+        (Icon::RotateLeft, app.t("Rotate left").into_owned(), Action::RotateCCW, true),
+        (Icon::RotateRight, app.t("Rotate right").into_owned(), Action::RotateCW, true),
+        (Icon::Stop, app.t("Stop slideshow").into_owned(), Action::StopSlideshow, app.slideshow),
+        (Icon::Delete, app.t("Move to Trash").into_owned(), Action::MoveToTrash, true),
+        (Icon::Browser, app.t("Back to browser").into_owned(), Action::CloseViewer, true),
     ];
     let trash_key = Shortcut::plain(Key::Delete).display();
 
@@ -532,20 +523,16 @@ fn draw_toolbar(app: &mut App, ui: &mut Ui, canvas: Rect) {
     let mut actions: Vec<Action> = Vec::new();
     for (glyph, title, action, enabled) in buttons {
         let response = if action == Action::MoveToTrash {
-            theme::tool_button_with_shortcut(&mut child, glyph, title, &trash_key, enabled)
+            theme::tool_button_with_shortcut(&mut child, glyph, &title, &trash_key, enabled)
         } else {
-            theme::tool_button(&mut child, glyph, title, enabled)
+            theme::tool_button(&mut child, glyph, &title, enabled)
         };
         if response.clicked() {
             actions.push(action);
         }
     }
     if app.gif_player.is_animated() {
-        let label = if app.gif_player.paused() {
-            "Play"
-        } else {
-            "Pause"
-        };
+        let label = app.t(if app.gif_player.paused() { "Play" } else { "Pause" });
         if child.button(label).clicked() {
             app.gif_player.toggle();
             ctx.request_repaint();
